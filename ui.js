@@ -1,0 +1,392 @@
+// Share dialog and comments, added to a page by worker.js for the owner and for
+// guests who may comment. Lives in a shadow root so page styles and ours don't mix.
+// Comment text is written by other people: only ever set it as textContent.
+(() => {
+  if (window.__share) return;
+  window.__share = true;
+
+  const wanted = document.currentScript?.dataset.lang;
+  const lang = (wanted && wanted !== "auto" ? wanted : navigator.language || "en").startsWith("de") ? "de" : "en";
+  const TEXT = {
+    en: {
+      failed: "That didn't work. Please try again.", offline: "No connection. Your text is still here.",
+      full: "This page has too many comments.", busy: "Too many comments right now. Please try again in a few minutes.",
+      gone: "This comment no longer exists.", empty: "Please fill in your name and the text.", long: "This comment is too long.",
+      now: "just now", min: (n) => `${n} min ago`, hours: (n) => `${n} h ago`, copied: "Copied", noCopy: "Couldn't copy", cancel: "Cancel",
+      name: "Your name", element: "Element", missing: " (no longer on the page)", guest: "Guest", reply: "Reply", send: "Send",
+      reopen: "Reopen", done: "Done", remove: "Delete", sure: "Really delete?", comments: "Comments", pick: "Comment on an image or element",
+      close: "Close", write: "Write a comment", comment: "Comment", whole: "Comment on the whole page",
+      none: "No open comments yet. Select a passage in the text to comment on it.",
+      showDone: (n) => `Show ${n} done`, hideDone: (n) => `Hide ${n} done`,
+      task: (u) => `Please work through the open comments on this page: ${u}\nRead them with: share comments ${u}`,
+      pasted: "Copied, now paste it in the chat", copyTask: "Copy the task for your agent",
+      onlyMe: "Only me", onlyMeHint: "Only your signed-in devices", link: "Anyone with the link: read", linkHint: "They don't see your comments",
+      feedback: "Anyone with the link: comment", feedbackHint: "They also see all comments so far",
+      share: "Share", shareTitle: "Share this page", who: "Who can open this page?", linkCopied: "Link copied", copyLink: "Copy link",
+      reload: "Load new version", open: (n) => `Comments, ${n} open`, click: "Click an image or element",
+    },
+    de: {
+      failed: "Das hat nicht geklappt. Bitte noch einmal versuchen.", offline: "Keine Verbindung. Der Text ist noch da.",
+      full: "Diese Seite hat zu viele Kommentare.", busy: "Gerade kommen zu viele Kommentare. Bitte in ein paar Minuten noch einmal.",
+      gone: "Diesen Kommentar gibt es nicht mehr.", empty: "Bitte Name und Text ausfüllen.", long: "Der Kommentar ist zu lang.",
+      now: "gerade eben", min: (n) => `vor ${n} Min.`, hours: (n) => `vor ${n} Std.`, copied: "Kopiert", noCopy: "Kopieren ging nicht", cancel: "Abbrechen",
+      name: "Dein Name", element: "Element", missing: " (steht nicht mehr auf der Seite)", guest: "Gast", reply: "Antworten", send: "Senden",
+      reopen: "Wieder öffnen", done: "Erledigt", remove: "Löschen", sure: "Wirklich löschen?", comments: "Kommentare", pick: "Bild oder Element kommentieren",
+      close: "Schließen", write: "Kommentar schreiben", comment: "Kommentieren", whole: "Kommentar zur ganzen Seite",
+      none: "Noch keine offenen Kommentare. Markiere eine Stelle im Text, um sie zu kommentieren.",
+      showDone: (n) => `${n} erledigt anzeigen`, hideDone: (n) => `${n} erledigt ausblenden`,
+      task: (u) => `Bitte arbeite die offenen Kommentare auf dieser Seite ab: ${u}\nLesen mit: share comments ${u}`,
+      pasted: "Kopiert, jetzt im Chat einfügen", copyTask: "Auftrag für den Agent kopieren",
+      onlyMe: "Nur ich", onlyMeHint: "Nur deine angemeldeten Geräte", link: "Alle mit dem Link: lesen", linkHint: "Deine Kommentare sehen sie nicht",
+      feedback: "Alle mit dem Link: kommentieren", feedbackHint: "Sie sehen auch alle bisherigen Kommentare",
+      share: "Teilen", shareTitle: "Seite teilen", who: "Wer darf die Seite öffnen?", linkCopied: "Link kopiert", copyLink: "Link kopieren",
+      reload: "Neue Version laden", open: (n) => `Kommentare, ${n} offen`, click: "Klicke auf ein Bild oder Element",
+    },
+  }[lang];
+
+  const slug = location.pathname.split("/")[1];
+  const path = location.pathname.split("/").slice(2).join("/").replace(/(^|\/)index(\.html)?$/, "$1").replace(/\.html?$/, "");
+  const pageUrl = location.origin + location.pathname;
+  let data = null, version = null, panel = false, dialog = false, picking = false, showDone = false;
+  let draft = null;        // {anchor} while a new comment is being written
+  let active = null;       // id of the comment whose passage is lit up
+  let selected = null;     // anchor of the current text selection
+
+  // ---------- helpers ----------
+  const h = (tag, props = {}, ...kids) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (k in el && k !== "role") el[k] = v;
+      else if (v !== false && v != null) el.setAttribute(k, v);
+    }
+    el.append(...kids.flat().filter((x) => x != null && x !== false));
+    return el;
+  };
+  const svg = (d) => {
+    const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true");
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", d); s.append(p);
+    return s;
+  };
+  const ICON = {
+    chat: "M4 5h16v11H9l-5 4z", close: "M6 6l12 12M18 6L6 18", check: "M5 12l5 5L20 7",
+    lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", link: "M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.700-5.700L12 7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.700 5.700L12 17",
+    pin: "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+  };
+  const call = async (method, what, body) => {
+    const q = method === "GET" ? `?slug=${encodeURIComponent(slug)}&path=${encodeURIComponent(path)}` : "";
+    const r = await fetch(`/_api/${what}${q}`, { method, body: body && JSON.stringify({ slug, ...body }) });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof TEXT[out.error] === "string" ? TEXT[out.error] : TEXT.failed);
+    return out;
+  };
+  const ago = (iso) => {
+    const s = (Date.now() - new Date(iso)) / 1000;
+    if (s < 60) return TEXT.now;
+    if (s < 3600) return TEXT.min(Math.floor(s / 60));
+    if (s < 86400) return TEXT.hours(Math.floor(s / 3600));
+    return new Date(iso).toLocaleDateString(lang, { day: "numeric", month: "short" });
+  };
+  const store = { get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+
+  // ---------- anchors: find a passage again, also after the page changed ----------
+  // The page as one string with single spaces, plus the text node and offset of each character.
+  const BLOCKS = "p,li,td,th,dt,dd,h1,h2,h3,h4,h5,h6,div,section,article,header,footer,main,figure,figcaption,blockquote,pre,summary,details,body";
+  const readText = () => {
+    let s = "", last = null; const nodes = [], at = [], off = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => n.parentElement?.closest("script,style,noscript,template") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+    for (let n; (n = walk.nextNode());) {
+      const i = nodes.push(n) - 1, block = n.parentElement.closest(BLOCKS);
+      if (block !== last && s && !s.endsWith(" ")) { s += " "; at.push(i); off.push(0); } // keep table cells and paragraphs apart
+      last = block;
+      for (let j = 0; j < n.data.length; j++) {
+        const c = /\s/.test(n.data[j]) ? " " : n.data[j];
+        if (c === " " && s.endsWith(" ")) continue;
+        s += c; at.push(i); off.push(j);
+      }
+    }
+    return { s, nodes, at, off };
+  };
+  const anchorFromRange = (range) => {
+    const t = readText(); let from = -1, to = -1;
+    const hit = t.nodes.map((n) => range.intersectsNode(n));
+    for (let i = 0; i < t.s.length; i++) {
+      const n = t.nodes[t.at[i]];
+      if (!hit[t.at[i]] || (n === range.startContainer && t.off[i] < range.startOffset) || (n === range.endContainer && t.off[i] >= range.endOffset)) continue;
+      if (from < 0) from = i;
+      to = i + 1;
+    }
+    while (from < to && t.s[from] === " ") from++;
+    while (to > from && t.s[to - 1] === " ") to--;
+    if (from < 0 || to <= from) return null;
+    return { quote: t.s.slice(from, to).slice(0, 2000), prefix: t.s.slice(Math.max(0, from - 40), from), suffix: t.s.slice(to, to + 40) };
+  };
+  const common = (a, b, fromEnd) => { let i = 0; while (i < a.length && i < b.length && (fromEnd ? a.at(-1 - i) === b.at(-1 - i) : a[i] === b[i])) i++; return i; };
+  const rangeFromAnchor = (a, t) => {
+    let best = -1, score = -1;
+    for (let i = t.s.indexOf(a.quote); i >= 0; i = t.s.indexOf(a.quote, i + 1)) {
+      const sc = common(t.s.slice(Math.max(0, i - 40), i), a.prefix || "", true) + common(t.s.slice(i + a.quote.length, i + a.quote.length + 40), a.suffix || "");
+      if (sc > score) { score = sc; best = i; }
+    }
+    if (best < 0) return null;
+    const r = document.createRange(), e = best + a.quote.length - 1;
+    r.setStart(t.nodes[t.at[best]], t.off[best]); r.setEnd(t.nodes[t.at[e]], t.off[e] + 1);
+    return r;
+  };
+  const selectorOf = (el) => {
+    const parts = [];
+    for (; el && el !== document.body && el.nodeType === 1; el = el.parentElement) {
+      if (el.id && document.querySelectorAll("#" + CSS.escape(el.id)).length === 1) { parts.unshift("#" + CSS.escape(el.id)); break; }
+      const same = [...(el.parentElement?.children || [])].filter((x) => x.localName === el.localName);
+      parts.unshift(CSS.escape(el.localName) + (same.length > 1 ? `:nth-of-type(${same.indexOf(el) + 1})` : ""));
+    }
+    return parts.join(" > ");
+  };
+  const locate = (a, t) => {
+    if (!a) return null;
+    if (a.quote) return rangeFromAnchor(a, t);
+    try { return document.querySelector(a.element); } catch { return null; }
+  };
+
+  // ---------- shell ----------
+  const host = h("div", { id: "share-ui" });
+  host.style.cssText = "all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647";
+  const root = host.attachShadow({ mode: "open" });
+  root.append(h("style", { textContent: `
+:host{--bg:#fff;--fg:#1c1b19;--mut:#6c6a64;--line:#e4e2dc;--soft:#f5f4f0;--acc:#1c1b19;--onacc:#fff;--mark:#e0a800;--bad:#b3261e;--sh:0 1px 2px #0001,0 8px 28px #0002}
+@media (prefers-color-scheme:dark){:host{--bg:#262624;--fg:#f3f1ea;--mut:#a9a69c;--line:#3d3c38;--soft:#30302d;--acc:#f3f1ea;--onacc:#1c1b19;--bad:#ff9d94;--sh:0 1px 2px #0006,0 8px 28px #0008}}
+@media print{:host{display:none}}
+*{box-sizing:border-box}
+.bar,.pop,.panel,.sel,.tip{position:fixed;font:14px/1.45 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);border:1px solid var(--line);box-shadow:var(--sh)}
+button,textarea,input{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;gap:7px;min-height:34px}
+button:hover{background:var(--soft)} button:disabled{opacity:.45;cursor:default}
+button:focus-visible,textarea:focus-visible,input:focus-visible,.card:focus-visible{outline:2px solid #3b82f6;outline-offset:1px}
+.main{background:var(--acc);color:var(--onacc);font-weight:550}.main:hover{background:var(--acc);opacity:.88}
+.on{background:var(--soft)}
+svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.bar{top:12px;right:12px;display:flex;gap:2px;padding:4px;border-radius:12px}
+.pop{top:62px;right:12px;width:min(370px,calc(100vw - 24px));border-radius:14px;padding:16px}
+h2{font-size:15px;font-weight:600;margin:0}
+.opt{width:100%;text-align:left;justify-content:flex-start;gap:12px;padding:10px;border-radius:10px;align-items:flex-start}
+.opt b{display:block;font-weight:550}.opt small,.mut{color:var(--mut);font-size:13px}
+.opt svg{margin-top:2px}.opt .tick{margin-left:auto;visibility:hidden}.opt[aria-checked=true] .tick{visibility:visible}
+.opts{margin:10px -6px 12px}.row{display:flex;gap:8px;align-items:center}.row .grow{flex:1}
+.panel{top:0;right:0;bottom:0;width:360px;border-width:0 0 0 1px;display:flex;flex-direction:column}
+.head{display:flex;align-items:center;gap:4px;padding:12px 10px 10px 16px;border-bottom:1px solid var(--line)}.head h2{flex:1}
+.list{overflow:auto;flex:1;padding:12px;display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain}
+.foot{padding:10px 12px;border-top:1px solid var(--line);display:flex;gap:8px}.foot button{flex:1;justify-content:center;border:1px solid var(--line)}
+.card{border:1px solid var(--line);border-radius:12px;padding:12px}.card.act{border-color:var(--mark)}
+.quote{display:block;width:100%;text-align:left;border-left:3px solid var(--mark);border-radius:0 6px 6px 0;padding:3px 8px;margin-bottom:8px;min-height:0;color:var(--mut);font-size:13px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.quote.gone{border-color:var(--line)}
+.who{display:flex;gap:6px;align-items:baseline;font-size:13px}.who b{font-weight:600;font-size:14px;overflow-wrap:anywhere}
+.text{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}.reply{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.acts{display:flex;gap:2px;margin:8px -6px -4px;color:var(--mut)}.acts button{padding:4px 8px;font-size:13px}
+textarea,input{width:100%;border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:9px 10px;resize:vertical;font-size:16px}
+@media (min-width:700px){textarea,input{font-size:14px}}
+textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;gap:8px}.err{color:var(--bad);font-size:13px}.err:empty{display:none}
+.sel{border-radius:10px;padding:3px}.tip{left:50%;top:16px;transform:translateX(-50%);border-radius:12px;padding:6px 6px 6px 14px;display:flex;align-items:center;gap:8px}
+.box{position:fixed;pointer-events:none;border:2px solid var(--mark);border-radius:6px;background:#e0a80018}
+.empty{text-align:center;color:var(--mut);padding:36px 20px}
+@media (max-width:699px){.panel{top:auto;left:0;width:auto;height:62vh;height:62dvh;border-width:1px 0 0;border-radius:16px 16px 0 0}
+.bar{top:auto;bottom:calc(12px + env(safe-area-inset-bottom))}.pop{top:auto;bottom:calc(64px + env(safe-area-inset-bottom))}button{min-height:40px}.tip{width:calc(100vw - 24px);justify-content:space-between}}
+` }));
+  const layer = h("div"), boxes = h("div"), selBtn = h("div");
+  root.append(boxes, layer, selBtn);
+  document.documentElement.append(host);
+  const marks = h("style", { textContent: "::highlight(share-all){background:#f5c84266}::highlight(share-active){background:#f5b800;color:#1c1b19}" });
+  document.head.append(marks);
+
+  // ---------- actions ----------
+  const threads = () => (data?.comments || []).filter((c) => !c.parent);
+  const isOwner = () => data?.role === "owner";
+  const load = async () => {
+    const next = await call("GET", "page");
+    const same = JSON.stringify(next) === JSON.stringify(data);
+    data = next; version ??= next.version;
+    return !same;
+  };
+  const busy = () => [...root.querySelectorAll("textarea")].some((t) => t.value.trim());
+  const refresh = async () => { if (await load()) busy() ? paint() : render(); };
+  const openPanel = (on) => {
+    panel = on; dialog = false; if (!on) { draft = null; active = null; }
+    // On wide screens the page moves aside, so the comments don't cover it.
+    document.documentElement.style.marginRight = on && innerWidth >= 1100 ? "360px" : "";
+    render();
+  };
+  const compose = (anchor) => {
+    draft = { anchor }; selected = null; picking = false; active = null; getSelection()?.removeAllRanges();
+    openPanel(true); selBtn.replaceChildren();
+    root.querySelector("#new textarea")?.focus();
+  };
+  const jump = (c) => {
+    active = c.id; const spot = locate(c.anchor, readText());
+    if (spot) {
+      const el = spot.nodeType ? spot : spot.startContainer.parentElement;
+      for (let d = el.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
+      const top = (spot.nodeType ? el : spot).getBoundingClientRect().top;
+      window.scrollTo({ top: scrollY + top - innerHeight * (innerWidth < 700 ? 0.15 : 0.3), behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
+    }
+    root.querySelectorAll(".card").forEach((x) => x.classList.toggle("act", x.dataset.id === String(c.id)));
+    paint();
+  };
+  const copy = async (btn, value, done = TEXT.copied) => {
+    const label = btn.lastChild, before = label.textContent;
+    try { await navigator.clipboard.writeText(value); label.textContent = done; } catch { label.textContent = TEXT.noCopy; }
+    setTimeout(() => { label.textContent = before; }, 1800);
+  };
+
+  // ---------- drawing ----------
+  const icon = (name, label, onclick, extra = {}) => h("button", { type: "button", title: label, "aria-label": label, onclick, ...extra }, svg(ICON[name]));
+  const form = ({ placeholder, button, send, cancel }) => {
+    const box = h("textarea", { placeholder, "aria-label": placeholder, maxLength: 5000, required: true });
+    const name = !isOwner() && h("input", { placeholder: TEXT.name, "aria-label": TEXT.name, maxLength: 60, required: true, value: store.get("share-name"), autocomplete: "name" });
+    const err = h("div", { class: "err", role: "alert" }), ok = h("button", { class: "main" }, button);
+    const f = h("form", { onsubmit: async (e) => {
+      e.preventDefault(); if (!box.value.trim() || ok.disabled) return;
+      ok.disabled = true; err.textContent = "";
+      try {
+        if (name) store.set("share-name", name.value.trim());
+        await send(box.value, name ? name.value : undefined);
+        box.value = ""; await load(); render();
+      } catch (x) { err.textContent = x instanceof TypeError ? TEXT.offline : x.message; ok.disabled = false; }
+    } }, name, box, err, h("div", { class: "row" }, h("span", { class: "grow" }), cancel && h("button", { type: "button", onclick: cancel }, TEXT.cancel), ok));
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); f.requestSubmit(); }
+      if (e.key === "Escape" && cancel) cancel();
+      e.stopPropagation(); // shortcuts of the page must not fire while typing
+    });
+    return f;
+  };
+  const quoteOf = (a, onclick, gone) => a && h("button", { type: "button", class: "quote" + (gone ? " gone" : ""), onclick },
+    a.quote || `${TEXT.element}: ${a.label || a.element}`, gone ? TEXT.missing : "");
+  const message = (c) => h("div", {}, h("div", { class: "who" }, h("b", {}, c.author),
+    h("span", { class: "mut" }, `${c.role === "guest" ? TEXT.guest + " · " : ""}${ago(c.created)}`)), h("div", { class: "text" }, c.body));
+  const card = (c, t) => {
+    const kids = data.comments.filter((x) => x.parent === c.id), slot = h("div");
+    const act = (method, body) => async (e) => {
+      e.currentTarget.disabled = true;
+      try { await call(method, `comments/${c.id}`, body); await load(); render(); } catch (x) { slot.replaceChildren(h("div", { class: "err", role: "alert" }, x.message)); }
+    };
+    let sure = false;
+    return h("div", { class: "card" + (active === c.id ? " act" : ""), "data-id": c.id },
+      quoteOf(c.anchor, () => jump(c), c.anchor && !locate(c.anchor, t)), message(c), kids.map((k) => h("div", { class: "reply" }, message(k))), slot,
+      h("div", { class: "acts" },
+        h("button", { type: "button", onclick: () => {
+          slot.replaceChildren(h("div", { class: "reply" }, form({ placeholder: TEXT.reply, button: TEXT.send,
+            send: (body, name) => call("POST", "comments", { path, parent: c.id, body, name }), cancel: () => slot.replaceChildren() })));
+          slot.querySelector("textarea").focus();
+        } }, TEXT.reply),
+        isOwner() && h("button", { type: "button", onclick: act("PATCH", { resolved: !c.resolved }) }, c.resolved ? TEXT.reopen : TEXT.done),
+        isOwner() && h("button", { type: "button", onclick: (e) => { if (sure) return act("DELETE")(e); sure = true; e.currentTarget.textContent = TEXT.sure; } }, TEXT.remove)));
+  };
+  const drawPanel = () => {
+    const t = readText(), all = threads(), open = all.filter((c) => !c.resolved), done = all.filter((c) => c.resolved);
+    return h("aside", { class: "panel", "aria-label": TEXT.comments },
+      h("div", { class: "head" }, h("h2", {}, TEXT.comments),
+        icon("pin", TEXT.pick, () => { picking = true; dialog = false; if (innerWidth < 700) panel = false; render(); }),
+        icon("close", TEXT.close, () => openPanel(false))),
+      h("div", { class: "list" },
+        draft ? h("div", { class: "card act", id: "new" }, quoteOf(draft.anchor, () => {}), form({ placeholder: TEXT.write, button: TEXT.comment,
+          send: async (body, name) => { await call("POST", "comments", { path, body, name, anchor: draft.anchor }); draft = null; }, cancel: () => { draft = null; render(); } }))
+          : h("button", { type: "button", style: "border:1px solid var(--line);justify-content:center", onclick: () => compose(null) }, TEXT.whole),
+        !open.length && !draft && h("div", { class: "empty" }, TEXT.none),
+        open.map((c) => card(c, t)),
+        done.length > 0 && h("button", { type: "button", "aria-expanded": showDone, onclick: () => { showDone = !showDone; render(); } }, (showDone ? TEXT.hideDone : TEXT.showDone)(done.length)),
+        showDone && done.map((c) => card(c, t))),
+      isOwner() && open.length > 0 && h("div", { class: "foot" }, h("button", { type: "button", onclick: (e) =>
+        copy(e.currentTarget, TEXT.task(pageUrl), TEXT.pasted) },
+        svg(ICON.chat), h("span", {}, TEXT.copyTask))));
+  };
+  const OPTIONS = [
+    ["private", "lock", TEXT.onlyMe, TEXT.onlyMeHint],
+    ["link", "link", TEXT.link, TEXT.linkHint],
+    ["feedback", "chat", TEXT.feedback, TEXT.feedbackHint],
+  ];
+  const drawDialog = () => {
+    const err = h("div", { class: "err", role: "alert" });
+    return h("div", { class: "pop", role: "dialog", "aria-label": TEXT.share }, h("h2", {}, TEXT.shareTitle),
+      h("div", { class: "opts", role: "radiogroup", "aria-label": TEXT.who }, OPTIONS.map(([key, ic, name, hint]) =>
+        h("button", { type: "button", class: "opt", role: "radio", "aria-checked": String(data.access === key), onclick: async () => {
+          try { await call("PUT", "access", { access: key }); data.access = key; render(); } catch (x) { err.textContent = x.message; }
+        } }, svg(ICON[ic]), h("span", {}, h("b", {}, name), h("small", {}, hint)), h("span", { class: "tick" }, svg(ICON.check))))),
+      err, h("button", { type: "button", class: "main", style: "width:100%;justify-content:center", onclick: (e) => copy(e.currentTarget, pageUrl, TEXT.linkCopied) }, svg(ICON.link), h("span", {}, TEXT.copyLink)));
+  };
+  const render = () => {
+    if (!data) return;
+    const n = threads().filter((c) => !c.resolved).length, scroll = root.querySelector(".list")?.scrollTop;
+    layer.replaceChildren(...[
+      !panel && !picking && h("div", { class: "bar" },
+        version !== data.version && h("button", { type: "button", onclick: () => location.reload() }, TEXT.reload),
+        h("button", { type: "button", "aria-label": TEXT.open(n), onclick: () => openPanel(true) }, svg(ICON.chat), n ? String(n) : TEXT.comments),
+        isOwner() && h("button", { type: "button", class: "main", "aria-expanded": dialog, onclick: () => { dialog = !dialog; render(); } }, TEXT.share)),
+      dialog && !panel && drawDialog(), panel && !picking && drawPanel(),
+      picking && h("div", { class: "tip" }, TEXT.click, h("button", { type: "button", onclick: () => { picking = false; boxes.replaceChildren(); render(); } }, TEXT.cancel)),
+    ].filter(Boolean));
+    if (scroll) { const l = root.querySelector(".list"); if (l) l.scrollTop = scroll; }
+    paint();
+  };
+  // Lights up commented passages without changing the page's own DOM.
+  const paint = () => {
+    const t = readText(), all = [], lit = [], frames = [];
+    const show = [...threads().filter((c) => !c.resolved || c.id === active), ...(draft?.anchor ? [{ id: "draft", anchor: draft.anchor }] : [])];
+    for (const c of show) {
+      const spot = locate(c.anchor, t); if (!spot) continue;
+      const on = c.id === active || c.id === "draft";
+      if (!spot.nodeType) (on ? lit : all).push(spot);
+      else if (panel) frames.push(spot);
+    }
+    if (window.Highlight && CSS.highlights) { CSS.highlights.set("share-all", new Highlight(...all)); CSS.highlights.set("share-active", new Highlight(...lit)); }
+    boxes.replaceChildren(...frames.map(frame));
+  };
+  const frame = (el) => { const r = el.getBoundingClientRect(); return h("div", { class: "box", style: `left:${r.left - 3}px;top:${r.top - 3}px;width:${r.width + 6}px;height:${r.height + 6}px` }); };
+
+  // ---------- page events ----------
+  const inUi = (e) => e.composedPath().includes(host);
+  document.addEventListener("selectionchange", () => {
+    const s = getSelection();
+    if (picking || !data || !s.rangeCount || s.isCollapsed || !document.body.contains(s.anchorNode) || !s.toString().trim()) { selected = null; selBtn.replaceChildren(); }
+  });
+  const offer = () => setTimeout(() => {
+    const s = getSelection();
+    if (picking || !data || !s.rangeCount || s.isCollapsed || !document.body.contains(s.anchorNode) || document.activeElement?.matches?.("input,textarea,[contenteditable]")) return;
+    const range = s.getRangeAt(0); selected = anchorFromRange(range); if (!selected) return;
+    const r = [...range.getClientRects()].at(-1) || range.getBoundingClientRect();
+    const b = h("div", { class: "sel" }, h("button", { type: "button", onpointerdown: (e) => e.preventDefault(), onclick: () => selected && compose(selected) }, svg(ICON.chat), TEXT.comment));
+    b.style.left = `${Math.max(8, Math.min(r.right - 60, innerWidth - 160))}px`;
+    b.style.top = `${Math.min(r.bottom + 8, innerHeight - 56)}px`;
+    selBtn.replaceChildren(b);
+  });
+  document.addEventListener("pointerup", (e) => { if (!inUi(e)) offer(); });
+  document.addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "Shift") offer(); });
+  document.addEventListener("pointermove", (e) => { if (picking) boxes.replaceChildren(...(inUi(e) ? [] : [frame(e.target)])); });
+  document.addEventListener("click", (e) => {
+    if (inUi(e)) return;
+    if (picking) {
+      e.preventDefault(); e.stopPropagation();
+      const el = e.target.closest("svg") || e.target;
+      return compose({ element: selectorOf(el), label: (el.getAttribute("alt") || el.getAttribute("aria-label") || el.innerText || el.textContent || el.localName).replace(/\s+/g, " ").trim().slice(0, 120) || el.localName });
+    }
+    if (dialog) { dialog = false; render(); }
+    if (!getSelection().isCollapsed || e.target.closest("a,button,input,summary,label")) return;
+    // A click on a lit passage opens its comment.
+    const t = readText();
+    const c = threads().find((x) => { if (x.resolved || !x.anchor?.quote) return false; const r = locate(x.anchor, t);
+      return r && [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom); });
+    if (c) { active = c.id; if (!panel) openPanel(true); else if (!busy()) render(); root.querySelector(".card.act")?.scrollIntoView({ block: "nearest" }); }
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !(dialog || picking || panel)) return;
+    if (picking) { picking = false; render(); } else if (dialog) { dialog = false; render(); } else if (!busy()) openPanel(false);
+  });
+  addEventListener("scroll", () => { selBtn.replaceChildren(); if (boxes.childElementCount && !picking) paint(); }, { passive: true });
+  addEventListener("resize", () => { if (panel) document.documentElement.style.marginRight = innerWidth >= 1100 ? "360px" : ""; paint(); });
+
+  const tick = () => { if (!document.hidden) refresh().catch(() => {}); };
+  document.addEventListener("visibilitychange", tick);
+  setInterval(tick, 30000);
+  const start = (tries) => load().then(render).catch(() => tries ? setTimeout(start, 3000, tries - 1) : host.remove());
+  start(5);
+})();

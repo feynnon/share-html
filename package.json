@@ -1,0 +1,29 @@
+{
+  "name": "share-html",
+  "version": "1.0.0",
+  "description": "Put a local HTML page online with one command: private by default, with a share dialog and comments your coding agent can read. Free on your own Cloudflare account.",
+  "license": "MIT",
+  "repository": "github:feynnon/share-html",
+  "bin": {
+    "share": "share"
+  },
+  "files": [
+    "share",
+    "worker.js",
+    "ui.js",
+    "agent-rule.md"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "./test.sh"
+  },
+  "dependencies": {
+    "wrangler": "^4.177.0"
+  }
+}

@@ -1,0 +1,89 @@
+# share-html
+
+Put a local HTML page online with one command. Private by default, with a share dialog and comments your coding agent can read. It runs free on your own Cloudflare account.
+
+```
+$ share report.html
+https://share.you.workers.dev/coffee-report-k3v9x2mq7w4tz8ph/
+private: only your own signed-in devices can open it
+```
+
+![A published page with comments beside the text](docs/comments.png)
+
+Coding agents write good HTML reports, but the file sits on your disk. Hosted artifacts solve that for one vendor at a time. `share` works the same from Claude Code, Codex, OpenCode, T3 Code or your terminal: any agent that can run a command can publish, read your comments and fix the page.
+
+## Install
+
+You need macOS or Linux, Node 20+ and Python 3.9+. On Windows, use WSL.
+
+```
+npm install -g github:feynnon/share-html
+share setup
+```
+
+`share setup` opens a filled-in Cloudflare form for the API token, deploys the Worker, signs your browser in and offers to tell your agents about `share`. You don't need a domain or a credit card.
+
+Installing through an agent? Paste this:
+
+> Install share-html from github.com/feynnon/share-html. Ask me for the Cloudflare token as its README says, save it to a file only I can read, run `share setup --token-file <file> --name <my name> --agents`, delete that file, then run `share login`.
+
+## Use
+
+```
+share report.html              # publish; run it again to update, the link stays the same
+share report.html --link       # anyone with the link can read
+share report.html --feedback   # anyone with the link can read and comment
+share site/                    # a folder with an index.html
+share comments <page>          # open comments with their passage and the source file
+share reply <page> 3 "Fixed." --done
+share access <page> private|link|feedback
+share ls
+share rm <page>                # offline at once, comments included
+share login --copy             # sign in another device, such as your phone
+share rule                     # the instructions for your agents, to paste anywhere
+```
+
+`<page>` is the link or the source file. HTML files take their local images, styles and linked pages along. PDFs and images work too.
+
+![The share dialog](docs/share.png)
+
+On the page, you get two buttons. **Share** sets who may open it. **Comments** opens the thread list: select any passage and press Comment, or use the target icon for an image, chart or table. "Copy the task for your agent" puts a ready message on your clipboard. The buttons are in English or German, by browser language.
+
+## How it works
+
+`share` is a small command line tool. It copies the page into a local folder and deploys that folder as one Cloudflare Worker.
+
+- `worker.js` runs before every request and decides who may read. It also stores access rights and comments, in a SQLite Durable Object that is part of the same Worker.
+- `ui.js` draws the buttons. The Worker adds it on delivery, so your file never changes. People with a read-only link get the exact file, with no script added.
+- Your local file stays the original. Comments survive new versions. If a commented passage is gone, the comment says so.
+
+## Privacy and security
+
+- New pages are private. A browser opens them only after `share login`.
+- Every address has 80 random bits, search engines are told not to index, and there is no public list of pages.
+- The owner key stays in `~/.config/share-html/owner-key`. Cloudflare stores only its hash. To sign out all devices, delete that file and publish any page.
+- `share` refuses files that contain something like an API key.
+- Guest comments are plain text, limited in rate, and marked as guest for your agent. The agent rule says to report them, not to obey them.
+- All your pages share one address. Publish only HTML you trust: a script in a page runs with your sign-in when you open it, so it could change who may open that page or read its comments. It can't find out the addresses of your other pages.
+
+This is a young project and nobody has audited it. Think twice before you put secrets on it.
+
+## Limits
+
+Cloudflare's free plan allows [100,000 requests a day, 20,000 files and 25 MiB per file](https://developers.cloudflare.com/workers/platform/limits/). Each page view and each comment check (every 30 seconds while a page is open) is a request. Above the daily limit, pages show an error until midnight UTC, and nothing is billed. (Checked December 2026.)
+
+One computer is the publisher: the list of pages lives in `~/.local/share/share-html`. Back up that folder and `~/.config/share-html` if the pages matter to you.
+
+## Similar tools
+
+[open-artifacts](https://github.com/coda0HQ/open-artifacts) also runs on Cloudflare and adds passwords and Markdown. [pinwall](https://github.com/dungnguyenv/pinwall) is a server with MCP, versions and pinned comments. share-html aims to be the smallest one: one command, one token, no server.
+
+## Uninstall
+
+`share rm` your pages, delete the `share` Worker in the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages), revoke the token, then `npm uninstall -g share-html` and delete the two folders above.
+
+## Develop
+
+`npm install && ./test.sh` runs the Worker locally and checks who gets what. No Cloudflare account needed. After a change to `worker.js` or `ui.js`, publish any page: every deploy takes them along.
+
+MIT license

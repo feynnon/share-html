@@ -1,0 +1,80 @@
+#!/bin/bash
+# Runs the worker locally and checks who gets what. No Cloudflare account needed.
+set -u; cd "$(dirname "$0")"; T=$(mktemp -d); PORT=8797; fail=0
+export SHARE_STATE=$T/state SHARE_CONF=$T/conf
+python3 - "$T" <<'P'
+import sys;sys.dont_write_bytecode=True
+import importlib.machinery,importlib.util,pathlib
+l=importlib.machinery.SourceFileLoader("share","share");m=importlib.util.module_from_spec(importlib.util.spec_from_loader("share",l));l.exec_module(m)
+T=pathlib.Path(sys.argv[1])
+for s in("priv-a","link-b","ghost-c","feed-d"):
+    d=m.SITE/s;d.mkdir(parents=True);(d/"index.html").write_text(f"<title>{s}</title>geheim-{s}");(d/"x.svg").write_text("<svg/>")
+m.CONFIG["name"]="Alex";m.CONFIG["lang"]="de"
+m.build({"priv-a":{"updated":"1"},"link-b":{"updated":"1"},"feed-d":{"updated":"1"}})
+# collecting and refusing
+w=T/"w";w.mkdir();(w/"b.png").write_bytes(b"1");(w/"c.png").write_bytes(b"1");(T/"outside.png").write_bytes(b"1")
+(w/"p.html").write_text('<title>Größe & Maß</title><img src="b.png"><img src=c.png><img src="../outside.png"><script>a.href=url</script><a href="https://x.de">x</a><img src="data:x">')
+files,_=m.collect(w/"p.html");assert sorted(map(str,files))==["b.png","c.png","index.html"],files
+s=m.new_slug(m.title_of(files,w/"p.html"));assert s.startswith("groesse-mass-") and len(s)==29,s
+(w/"k.html").write_text("sk-"+"ant-"+"a"*40)
+try:m.check(m.collect(w/"k.html")[0]);raise AssertionError("secret passed")
+except SystemExit:pass
+P
+[ $? = 0 ] && echo "ok   collect, slug, secret check" || fail=1
+# A text that refers to the table it is part of breaks the whole interface.
+if sed -n '/const TEXT = /,/}\[lang\]/p' ui.js | tail -n +2 | grep -q 'TEXT\.' || ! node --check ui.js; then echo "FAIL ui.js texts"; fail=1; else echo "ok   ui.js texts"; fi
+KEY=$(cat "$SHARE_CONF/owner-key")
+node_modules/.bin/wrangler dev --local --port $PORT --config "$SHARE_STATE/build/wrangler.json" >"$T/log" 2>&1 & PID=$!
+for i in $(seq 40); do curl -s -o /dev/null localhost:$PORT/robots.txt && break; sleep .5; done
+B=http://localhost:$PORT; C="Cookie: __Host-share=$KEY"
+t(){ local want=$1 name=$2; shift 2; got=$(curl -s --path-as-is -o "$T/body" -w '%{http_code}' "$@"); if [ "$got" = "$want" ] && { [ "$want" = 200 ] || ! grep -q geheim "$T/body"; }; then echo "ok   $name ($got)"; else echo "FAIL $name: got $got want $want"; fail=1; fi; }
+A="Authorization: Bearer $KEY"; O="Origin: $B"
+api(){ curl -s -X "$1" "$B/_api/$2" "${@:3}"; }
+api PUT access -H "$A" -d '{"slug":"link-b","access":"link"}' >/dev/null
+api PUT access -H "$A" -d '{"slug":"feed-d","access":"feedback"}' >/dev/null
+t 401 "private, stranger" $B/priv-a/
+t 401 "private file, stranger" $B/priv-a/x.svg
+t 401 "private, wrong key" -H "Cookie: __Host-share=nope" $B/priv-a/
+t 200 "private, owner" -H "$C" $B/priv-a/
+t 200 "link page, stranger" $B/link-b/
+t 401 "unknown page, stranger" $B/nope/
+t 404 "unknown page, owner" -H "$C" $B/nope/
+t 404 "file without entry, owner" -H "$C" $B/ghost-c/
+t 401 "file without entry, stranger" $B/ghost-c/
+t 401 "root, stranger" $B/
+for p in 'link-b/..%2fpriv-a/' 'link-b/%2e%2e/priv-a/' 'link-b/../priv-a/' '/priv-a/' 'link-b//../priv-a/' '%70riv-a/' 'link-b/..%5cpriv-a/' 'link-b/%252e%252e/priv-a/' 'constructor/' '__proto__/'; do
+ got=$(curl -s --path-as-is -L -w '%{http_code}' "$B/$p"); if grep -q geheim-priv <<<"$got"; then echo "FAIL traversal $p"; fail=1; else echo "ok   traversal $p (${got: -3})"; fi; done
+has(){ if grep -q "$2" <<<"$3"; then echo "ok   $1"; else echo "FAIL $1: $3"; fail=1; fi; }
+hasnt(){ if grep -q "$2" <<<"$3"; then echo "FAIL $1: $3"; fail=1; else echo "ok   $1"; fi; }
+hasnt "reader gets the page untouched" _ui.js "$(curl -s $B/link-b/)"
+has "feedback guest gets the buttons" _ui.js "$(curl -s $B/feed-d/)"
+has "owner gets the buttons" _ui.js "$(curl -s -H "$C" $B/priv-a/)"
+hasnt "raw has no buttons" _ui.js "$(curl -s -H "$C" -H 'X-Share-Raw: 1' $B/priv-a/)"
+N='{"slug":"SLUG","path":"","body":"hallo","name":"Eva","anchor":{"quote":"geheim","evil":"x"}}'
+t 403 "comment on a private page, stranger" -X POST -H "$O" -d "${N/SLUG/priv-a}" $B/_api/comments
+t 403 "comment on a read-only page, stranger" -X POST -H "$O" -d "${N/SLUG/link-b}" $B/_api/comments
+t 403 "comments of a read-only page, stranger" "$B/_api/page?slug=link-b"
+t 403 "comments of a private page, stranger" "$B/_api/page?slug=priv-a"
+t 403 "comment from another site" -X POST -H "Origin: https://evil.example" -d "${N/SLUG/feed-d}" $B/_api/comments
+t 403 "owner cookie from another site" -X PUT -H "$C" -H "Origin: https://evil.example" -d '{"slug":"priv-a","access":"link"}' $B/_api/access
+t 200 "comment on a feedback page, guest" -X POST -H "$O" -d "${N/SLUG/feed-d}" $B/_api/comments
+t 400 "guest without a name" -X POST -H "$O" -d '{"slug":"feed-d","body":"x"}' $B/_api/comments
+t 400 "broken JSON" -X POST -H "$O" -d '{' $B/_api/comments
+t 400 "JSON null" -X POST -H "$O" -H "$C" -d '{"slug":"feed-d","body":null}' $B/_api/comments
+t 403 "guest cannot change access" -X PUT -H "$O" -d '{"slug":"priv-a","access":"link"}' $B/_api/access
+t 404 "guest cannot change access of a feedback page" -X PUT -H "$O" -d '{"slug":"feed-d","access":"link"}' $B/_api/access
+t 403 "guest cannot resolve" -X PATCH -H "$O" -d '{"resolved":true}' $B/_api/comments/1
+t 403 "guest cannot delete" -X DELETE -H "$O" $B/_api/comments/1
+t 403 "page list, stranger" $B/_api/overview
+t 403 "page list, browser of the owner" -H "$C" $B/_api/overview
+L=$(curl -s "$B/_api/page?slug=feed-d"); has "guest reads comments as guest" '"role":"guest","author":"Eva"' "$L"; hasnt "unknown anchor fields dropped" evil "$L"
+has "owner writes as the owner whatever the name" '"role":"owner","author":"Alex"' "$(api POST comments -H "$C" -H "$O" -d "${N/SLUG/priv-a}"; api GET 'page?slug=priv-a' -H "$C")"
+t 429 "reply across pages refused" -X POST -H "$O" -d '{"slug":"feed-d","parent":2,"body":"x","name":"E"}' $B/_api/comments
+for i in $(seq 31); do last=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$O" -d "${N/SLUG/feed-d}" $B/_api/comments); done
+[ "$last" = 429 ] && echo "ok   flood stopped" || { echo "FAIL flood: $last"; fail=1; }
+api PUT access -H "$C" -H "$O" -d '{"slug":"link-b","access":"private"}' >/dev/null; t 401 "link page taken back to private" $B/link-b/
+api PUT access -H "$C" -H "$O" -d '{"slug":"link-b","access":"link"}' >/dev/null
+t 403 "login, wrong key" -X POST -d nope $B/_login
+t 200 "login, right key" -X POST -d "$KEY" $B/_login
+curl -si $B/link-b/ | grep -qi 'x-robots-tag: noindex' && echo "ok   noindex" || { echo "FAIL noindex"; fail=1; }
+kill $PID; wait $PID 2>/dev/null; rm -rf "$T"; [ $fail = 0 ] && echo "ALL OK" || exit 1
