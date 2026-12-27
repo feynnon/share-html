@@ -76,7 +76,9 @@ One computer is the publisher: the list of pages lives in `~/.local/share/share-
 
 ## Similar tools
 
-[open-artifacts](https://github.com/coda0HQ/open-artifacts) also runs on Cloudflare and adds passwords and Markdown. [pinwall](https://github.com/dungnguyenv/pinwall) is a server with MCP, versions and pinned comments. share-html aims to be the smallest one: one command, one token, no server.
+[open-artifacts](https://github.com/coda0HQ/open-artifacts) also runs on Cloudflare and does much more: versions, encrypted pages with a password, live editing with the agent, Markdown and React, link previews. In return, pages go through its own build format and it needs a database and a storage bucket. [pinwall](https://github.com/dungnguyenv/pinwall) is a server with MCP, versions and pinned comments.
+
+share-html is for when you want little: it takes any HTML file as it is, needs one token and no database, and keeps new pages private until you share them.
 
 ## Uninstall
 
