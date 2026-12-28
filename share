@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """share: put a local HTML page online, private by default. See README.md."""
-import argparse, base64, contextlib, getpass, hashlib, html, json, os, re, secrets, shutil
+import argparse, base64, contextlib, getpass, hashlib, html, json, os, pwd, re, secrets, shutil
 import subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request, webbrowser
 from html.parser import HTMLParser
 from pathlib import Path
@@ -11,6 +11,7 @@ except ImportError:
     sys.exit("share: needs macOS or Linux (on Windows, run it inside WSL)")
 
 REPO = Path(__file__).resolve().parent
+API = os.environ.get("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4")  # the tests bring their own
 STATE = Path(os.environ.get("SHARE_STATE", Path.home() / ".local/share/share-html"))
 CONF = Path(os.environ.get("SHARE_CONF", Path.home() / ".config/share-html"))
 TOKEN_FILE = CONF / "cloudflare-token"
@@ -24,7 +25,8 @@ TOKEN_URL = ("https://dash.cloudflare.com/profile/api-tokens?" + urllib.parse.ur
     "permissionGroupKeys": json.dumps([{"key": "workers_scripts", "type": "edit"}, {"key": "account_settings", "type": "read"}],
                                       separators=(",", ":")),
     "accountId": "*", "zoneId": "all", "name": "share-html"}))
-AGENTS = [Path.home() / p for p in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".config/opencode/AGENTS.md", ".gemini/GEMINI.md")]
+AGENTS = {"Claude Code": Path.home() / ".claude/CLAUDE.md", "Codex": Path.home() / ".codex/AGENTS.md",
+          "OpenCode": Path.home() / ".config/opencode/AGENTS.md", "Gemini": Path.home() / ".gemini/GEMINI.md"}
 AUDIENCE = {"private": "private: only your own signed-in devices can open it",
             "link": "anyone with this link can read it",
             "feedback": "anyone with this link can read it and comment"}
@@ -280,13 +282,18 @@ def token():
 
 
 class CloudflareError(Exception):
+    """status 0: no answer at all."""
     def __init__(self, status, text):
-        super().__init__(f"Cloudflare said {status}: {text[:300]}")
+        self.status, said = status, text[:300]
+        with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+            said = "; ".join(e["message"] for e in json.loads(text)["errors"]) or said
+        if "email_verification_required" in said:
+            said = "please confirm your email address first: Cloudflare has sent you a link"
+        super().__init__(f"Cloudflare says: {said} ({status})" if status else f"can't reach Cloudflare ({said})")
 
 
 def cloudflare(path, method="GET", body=None, key=None):
-    req = urllib.request.Request(f"https://api.cloudflare.com/client/v4{path}", method=method,
-                                 data=None if body is None else json.dumps(body).encode(),
+    req = urllib.request.Request(API + path, method=method, data=None if body is None else json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {key or token()}", "User-Agent": "share-html/1",
                                           "Content-Type": "application/json"})
     try:
@@ -294,14 +301,19 @@ def cloudflare(path, method="GET", body=None, key=None):
             return json.load(r)["result"]
     except urllib.error.HTTPError as e:
         raise CloudflareError(e.code, e.read().decode(errors="replace")) from None
-    except urllib.error.URLError as e:
-        raise CloudflareError("nothing", str(e.reason)) from None
+    except OSError as e:
+        raise CloudflareError(0, str(getattr(e, "reason", e))) from None
 
 
 def account():
     if not (CONF / "account.json").exists():
         die("not set up yet; run: share setup")
     return json.loads((CONF / "account.json").read_text())
+
+
+def home():
+    host = account()["host"]
+    return f"{'http' if host.startswith('localhost:') else 'https'}://{host}"
 
 
 def build(pages):
@@ -332,7 +344,7 @@ def deploy(pages):
                        env=env, cwd=BUILD, capture_output=True, text=True)
     if r.returncode:
         die("deploy failed, nothing changed online:\n" + (r.stdout + r.stderr)[-2500:])
-    return f"https://{acc['host']}"
+    return home()
 
 
 def fetch(url, cookie=False):
@@ -351,7 +363,7 @@ def fetch(url, cookie=False):
 def site(method, what, body=None, tries=20, fresh=False, **query):
     """Calls our own Worker as the owner. fresh: the page was deployed just now, and for a
     few seconds some of Cloudflare's servers still answer that they don't know it."""
-    url = f"https://{account()['host']}/_api/{what}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
+    url = f"{home()}/_api/{what}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
     req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {owner_key()}", "User-Agent": "share-html/1"})
     try:
@@ -461,7 +473,7 @@ def cmd_ls(a):
     pages = load()
     if not pages:
         return
-    base, live = f"https://{account()['host']}", site("GET", "overview")
+    base, live = home(), site("GET", "overview")
     for slug, p in sorted(pages.items(), key=lambda x: x[1]["updated"], reverse=True):
         n = live["open"].get(slug, 0)
         note = f"  ({n} open comment{'s' * (n > 1)})" if n else ""
@@ -474,7 +486,7 @@ def cmd_sections(a):
     slug = find(pages, a.page) or die(f"no page {a.page}")
     if not (LIVE / slug).is_dir():
         die("this page has no section links yet; publish it once more")
-    base, n = f"https://{account()['host']}/{slug}/", 0
+    base, n = f"{home()}/{slug}/", 0
     for f in sorted((LIVE / slug).rglob("*.htm*"), key=lambda f: (f.name != "index.html", f)):
         url = base + urllib.parse.quote(re.sub(r"(^|/)index\.html$", r"\1", f.relative_to(LIVE / slug).as_posix()))
         for h in sections(read_page(f)):
@@ -533,7 +545,7 @@ def cmd_reply(a):
 
 
 def cmd_login(a):
-    url = f"https://{account()['host']}/_login#{owner_key()}"
+    url = f"{home()}/_login#{owner_key()}"
     if not a.copy:
         if not webbrowser.open(url):
             die("could not open a browser; use: share login --copy")
@@ -549,66 +561,144 @@ def cmd_rule(a):
     print((REPO / "agent-rule.md").read_text(), end="")
 
 
-def ask(question, default, yes=False):
-    if yes or not sys.stdin.isatty():
+def ask(question, default=""):
+    if not sys.stdin.isatty():
         return default
-    return input(f"{question} [{default}]: ").strip() or default
+    return input(f"{question} [{default}]: " if default else f"{question}: ").strip() or default
+
+
+def ask_token():
+    print(f"""share puts your pages on your own Cloudflare account. The free plan is enough:
+no credit card, no domain. This takes about three minutes, once.
+
+1. No account yet? Sign up and click the link in the email they send you:
+   https://dash.cloudflare.com/sign-up
+
+2. Create a key for share (Cloudflare calls it an API token). This form is already filled in:
+   {TOKEN_URL}
+   There, press Continue to summary, then Create token, then copy the token.
+""")
+    if not sys.stdin.isatty():
+        die("save the token to a file only you can read, then run: share setup --token-file <file>")
+    input("Press Enter to open the form in your browser. ")
+    webbrowser.open(TOKEN_URL)
+    return getpass.getpass("\n3. Paste the token and press Enter (you won't see it): ").strip()
+
+
+def accounts_of(key):
+    try:
+        found = cloudflare("/accounts", key=key)
+    except CloudflareError as e:
+        if e.status in (400, 401, 403):
+            e.args = ("this token doesn't work. Copy all of it, or create a new one",)
+        raise
+    if not found:
+        die("this token reaches no account. Create a new one and include yours under Account Resources")
+    return found
+
+
+def first_name():
+    try:
+        full = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].split()
+    except KeyError:
+        full = []
+    return full[0] if full else getpass.getuser().capitalize()
+
+
+def is_ours(acc, key):
+    """An earlier setup from this computer that stopped halfway."""
+    settings = cloudflare(f"/accounts/{acc}/workers/scripts/{CONFIG['worker']}/settings", key=key)
+    ours = hashlib.sha256(owner_key().encode()).hexdigest()
+    return any(b.get("name") == "OWNER_HASH" and b.get("text") == ours for b in settings.get("bindings", []))
+
+
+def subdomain(acc, key, want):
+    """The free address <name>.workers.dev. An account chooses it once, for all it ever puts online."""
+    path = f"/accounts/{acc}/workers/subdomain"
+    try:
+        return cloudflare(path, key=key)["subdomain"]
+    except CloudflareError as e:
+        if e.status != 404:
+            raise
+    print("\nEvery link to your pages will contain a name of your choice. It is hard to change later.")
+    while True:
+        name = want or ask(f"Your links: https://{CONFIG['worker']}.<name>.workers.dev  Name", f"{getpass.getuser()}-pages")
+        name = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:63]
+        try:
+            return cloudflare(path, "PUT", {"subdomain": name}, key)["subdomain"]
+        except CloudflareError as e:
+            if want or not sys.stdin.isatty() or e.status not in (400, 409):
+                die(f"the address {name}.workers.dev doesn't work. {e}\nChoose another one with --subdomain <name>")
+            print(f"{name} doesn't work, maybe somebody has it already. {e}")
+
+
+def tell_agents(yes):
+    found = {n: f for n, f in AGENTS.items() if f.parent.is_dir() and (not f.exists() or "`share " not in f.read_text())}
+    if not found:
+        return
+    rule = (REPO / "agent-rule.md").read_text()
+    if not yes:
+        print(f"\nShould {' and '.join(found)} use share whenever you get a page from them? This adds {len(rule.splitlines())} lines to:")
+        print("".join(f"   {f}\n" for f in found.values()), end="")
+        yes = sys.stdin.isatty() and ask("Add them?", "yes").lower().startswith(("y", "j"))
+    for f in found.values() if yes else ():
+        with f.open("a") as out:
+            out.write(f"\n{rule}")
+        print(f"added to {f}")
+    if not yes:
+        print("Left as they are. To do it later: share setup --agents, or paste what `share rule` prints.")
 
 
 def cmd_setup(a):
     CONF.mkdir(parents=True, exist_ok=True, mode=0o700)
     first = not (CONF / "account.json").exists()
 
-    key = os.environ.get("CLOUDFLARE_API_TOKEN") or (TOKEN_FILE.read_text().strip() if TOKEN_FILE.exists() else "")
     if a.token_file:
         key = Path(a.token_file).expanduser().read_text().strip()
-    if not key:
-        print(f"1. Create a free Cloudflare API token (sign up there if you have no account):\n\n   {TOKEN_URL}\n\n"
-              "   The form is already filled in: Continue to summary, Create Token, copy it.\n")
-        if not sys.stdin.isatty():
-            die("then run: share setup --token-file <file with the token>")
-        webbrowser.open(TOKEN_URL)
-        key = getpass.getpass("2. Paste the token (it stays hidden): ").strip()
-
-    try:
-        accounts = cloudflare("/accounts", key=key)
-    except CloudflareError as e:
-        die(f"this token does not work. {e}")
+    else:
+        key = os.environ.get("CLOUDFLARE_API_TOKEN") or (TOKEN_FILE.read_text().strip() if TOKEN_FILE.exists() else "") or ask_token()
+    while True:
+        try:
+            accounts = accounts_of(key)
+            break
+        except CloudflareError as e:
+            if not sys.stdin.isatty() or e.status == 0:
+                die(str(e))
+            print(f"\nSorry, {e}:\n   {TOKEN_URL}\n")
+            key = getpass.getpass("Paste the token once more (Ctrl+C to stop): ").strip()
     if a.account:
-        accounts = [x for x in accounts if x["id"] == a.account]
-    if not accounts:
-        die("the token reaches no account; under Account Resources, include yours")
+        accounts = [x for x in accounts if x["id"] == a.account] or die(f"the token doesn't reach the account {a.account}")
     if len(accounts) > 1:
+        print("\nThis token reaches several accounts:")
         for n, x in enumerate(accounts, 1):
             print(f"   {n}. {x['name']} ({x['id']})")
         if not sys.stdin.isatty():
-            die("the token reaches several accounts; add --account <id>")
-        pick = ask("Which account?", "1")
-        if not pick.isdigit() or not 1 <= int(pick) <= len(accounts):
-            die("no such account")
+            die("choose one with --account <id>")
+        pick = ""
+        while not pick.isdigit() or not 1 <= int(pick) <= len(accounts):
+            pick = ask("Number of the account for your pages", "1")
         accounts = [accounts[int(pick) - 1]]
     acc = accounts[0]["id"]
 
     CONFIG["worker"] = a.worker or CONFIG["worker"]
-    CONFIG["name"] = a.name or (ask("Your name, shown next to your comments", getpass.getuser().capitalize()) if first else CONFIG["name"])
+    CONFIG["name"] = a.name or (ask("\nYour name, as others see it next to your comments", first_name()) if first else CONFIG["name"])
     CONFIG["lang"] = a.lang or CONFIG["lang"]
     try:
         # Deploying over somebody's own Worker of the same name would destroy it.
-        if first and any(w["id"] == CONFIG["worker"] for w in cloudflare(f"/accounts/{acc}/workers/scripts", key=key)) and not a.reuse:
-            die(f"this account already has a Worker named {CONFIG['worker']}. Choose another name with --worker <name>, "
-                "or add --reuse if it is share-html from another computer (its pages go offline)")
-        try:
-            sub = cloudflare(f"/accounts/{acc}/workers/subdomain", key=key)["subdomain"]
-        except CloudflareError:  # new account: the free address is chosen once
-            want = re.sub(r"[^a-z0-9-]+", "-", (a.subdomain or ask("Your free address: <name>.workers.dev", f"{getpass.getuser()}-pages")).lower()).strip("-")
-            sub = cloudflare(f"/accounts/{acc}/workers/subdomain", "PUT", {"subdomain": want}, key)["subdomain"]
+        taken = first and not a.reuse and any(w["id"] == CONFIG["worker"] for w in cloudflare(f"/accounts/{acc}/workers/scripts", key=key))
+        if taken and not is_ours(acc, key):
+            die(f"your Cloudflare account already has a Worker named {CONFIG['worker']}.\n"
+                "If it is yours for something else, choose another name: share setup --worker <name>\n"
+                "If it is share-html from another computer, take it over: share setup --reuse (the pages from there go offline)")
+        sub = subdomain(acc, key, a.subdomain)
     except CloudflareError as e:
         die(str(e))
 
     write_atomic(TOKEN_FILE, key)
     write_atomic(CONFIG_FILE, json.dumps(CONFIG, ensure_ascii=False))
-    write_atomic(CONF / "account.json", json.dumps({"id": acc, "host": f"{CONFIG['worker']}.{sub}.workers.dev"}))
-    print("deploying …")
+    host = f"localhost:{sub}" if API.startswith("http://") else f"{CONFIG['worker']}.{sub}.workers.dev"
+    write_atomic(CONF / "account.json", json.dumps({"id": acc, "host": host}))
+    print("\nPutting it online …", flush=True)
     try:
         with lock():
             base = deploy(load())
@@ -616,25 +706,28 @@ def cmd_setup(a):
         if first:
             (CONF / "account.json").unlink()
         raise
-    for _ in range(45):  # a new workers.dev address needs up to a minute
+    for n in range(90):  # a new workers.dev address needs a moment, now and then some minutes
         if fetch(f"{base}/")[0] == 401:
             break
+        if n == 15:
+            print("Waiting for your new address to work everywhere. This can take a few minutes …", flush=True)
         time.sleep(2)
     else:
-        die(f"deployed, but {base} does not answer yet; try `share login` in a few minutes")
-    print(f"ready: {base}")
+        die(f"everything is set up, only the new address {base} doesn't answer yet.\nTry again in a few minutes: share login")
+    print(f"Ready: {base}")
 
-    rule = (REPO / "agent-rule.md").read_text()
-    for f in AGENTS:
-        if f.parent.is_dir() and (not f.exists() or "`share " not in f.read_text()):
-            if a.agents or ask(f"Tell the agent that reads {f} to use share?", "n").lower().startswith("y"):
-                with f.open("a") as out:
-                    out.write(f"\n{rule}")
-                print(f"added to {f}")
+    tell_agents(a.agents)
     if sys.stdin.isatty():
+        print("\nSigning in your browser, so that it can open your private pages:")
         cmd_login(argparse.Namespace(copy=False))
     else:
-        print("next: share login (signs the browser in), then: share <file.html>")
+        print("\nSign your browser in, so that it can open your private pages: share login")
+    if first:
+        print("\nDone. Your first page:\n   echo '<h1>Hello</h1>' > hello.html && share hello.html")
+
+
+def version():
+    return json.loads((REPO / "package.json").read_text())["version"]
 
 
 def main():
@@ -669,12 +762,16 @@ def main():
     p = argparse.ArgumentParser(prog="share", description="Put a local HTML page online. Private unless --link.",
                                 epilog="Also: share sections <page> | share comments <page> | share reply <page> <id> [text] [--done] | "
                                        "share access <page> private|link|feedback | share ls | share rm <page> | share login [--copy] | share setup | share rule")
+    p.add_argument("--version", action="version", version=f"share {version()}")
     p.add_argument("path", help="HTML file, folder with index.html, PDF or image")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--link", action="store_true", help="anyone with the link can read it")
     g.add_argument("--feedback", action="store_true", help="anyone with the link can read it and comment")
     g.add_argument("--private", action="store_true", help="only the owner (default for new pages)")
     p.add_argument("--update", metavar="PAGE", help="replace this page, if the source file moved")
+    if len(sys.argv) == 1:
+        p.print_help()
+        return print("\nStart here: share setup" if not (CONF / "account.json").exists() else "\nTry: share <file.html>")
     cmd_publish(p.parse_args())
 
 
