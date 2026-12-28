@@ -63,6 +63,12 @@
     el.append(...kids.flat().filter((x) => x != null && x !== false));
     return el;
   };
+  // Shortcuts shown on the action itself, the way Sokki does it (handy-meetings docs/design/shortcuts.md):
+  // a small key chip in the primary button, the key in an icon button's tooltip, in the platform's spelling.
+  const mac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || "");
+  const touch = matchMedia("(hover: none) and (pointer: coarse)").matches; // phone keyboards: Return stays a new line
+  const KEY = { enter: mac ? "↩\uFE0E" : "Enter", esc: mac ? "esc" : "Esc" };
+  const kbd = (k) => h("kbd", { "aria-hidden": "true" }, k);
   const svg = (d) => {
     const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true");
@@ -165,6 +171,8 @@ button{cursor:pointer;background:none;border:0;border-radius:8px;padding:7px 11p
 button:hover{background:var(--soft)} button:disabled{opacity:.45;cursor:default}
 button:focus-visible,textarea:focus-visible,input:focus-visible,.card:focus-visible{outline:2px solid #3b82f6;outline-offset:1px}
 .main{background:var(--acc);color:var(--onacc);font-weight:550}.main:hover{background:var(--acc);opacity:.88}
+kbd{display:inline-flex;align-items:center;justify-content:center;height:18px;min-width:18px;padding:0 4px;border-radius:4px;border:1px solid var(--line);color:var(--mut);font:500 11px/1 system-ui,-apple-system,sans-serif;white-space:nowrap}
+.main kbd{border:0;background:color-mix(in srgb,var(--onacc) 24%,transparent);color:inherit}
 .on{background:var(--soft)}
 svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .bar{top:12px;right:12px;display:flex;gap:2px;padding:4px;border-radius:12px}
@@ -243,7 +251,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   const form = ({ placeholder, button, send, cancel }) => {
     const box = h("textarea", { placeholder, "aria-label": placeholder, maxLength: 5000, required: true });
     const name = !isOwner() && h("input", { placeholder: TEXT.name, "aria-label": TEXT.name, maxLength: 60, required: true, value: store.get("share-name"), autocomplete: "name" });
-    const err = h("div", { class: "err", role: "alert" }), ok = h("button", { class: "main" }, button);
+    const err = h("div", { class: "err", role: "alert" }), ok = h("button", { class: "main", "aria-keyshortcuts": touch ? false : "Enter" }, button, !touch && kbd(KEY.enter));
     const f = h("form", { onsubmit: async (e) => {
       e.preventDefault(); if (!box.value.trim() || ok.disabled) return;
       ok.disabled = true; err.textContent = "";
@@ -254,8 +262,8 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
       } catch (x) { err.textContent = x instanceof TypeError ? TEXT.offline : x.message; ok.disabled = false; }
     } }, name, box, err, h("div", { class: "row" }, h("span", { class: "grow" }), cancel && h("button", { type: "button", onclick: cancel }, TEXT.cancel), ok));
     box.addEventListener("keydown", (e) => {
-      // Enter sends, Shift+Enter makes a new line; not while an IME is still composing.
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); f.requestSubmit(); }
+      // Enter sends, Shift+Enter makes a new line (on phones Return stays a new line); Cmd/Ctrl+Enter always sends.
+      if (e.key === "Enter" && !e.isComposing && (e.metaKey || e.ctrlKey || (!e.shiftKey && !touch))) { e.preventDefault(); f.requestSubmit(); }
       if (e.key === "Escape" && cancel) cancel();
       e.stopPropagation(); // shortcuts of the page must not fire while typing
     });
@@ -288,7 +296,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     return h("aside", { class: "panel", "aria-label": TEXT.comments },
       h("div", { class: "head" }, h("h2", {}, TEXT.comments),
         icon("pin", TEXT.pick, () => { picking = true; dialog = false; if (innerWidth < 700) panel = false; render(); }),
-        icon("close", TEXT.close, () => openPanel(false))),
+        icon("close", `${TEXT.close} (${KEY.esc})`, () => openPanel(false))),
       h("div", { class: "list" },
         draft ? h("div", { class: "card act", id: "new" }, quoteOf(draft.anchor, () => {}), form({ placeholder: TEXT.write, button: TEXT.comment,
           send: async (body, name) => { await call("POST", "comments", { path, body, name, anchor: draft.anchor }); draft = null; }, cancel: () => { draft = null; render(); } }))
