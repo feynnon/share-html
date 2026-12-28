@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the worker locally and checks who gets what. No Cloudflare account needed.
-set -u; cd "$(dirname "$0")"; T=$(mktemp -d); PORT=8797; fail=0
+set -u; cd "$(dirname "$0")"; T=$(mktemp -d); PORT=${SHARE_TEST_PORT:-8797}; fail=0
 export SHARE_STATE=$T/state SHARE_CONF=$T/conf
 python3 - "$T" <<'P'
 import sys;sys.dont_write_bytecode=True

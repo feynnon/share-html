@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const PORT = 8798, B = `http://localhost:${PORT}`, T = mkdtempSync(join(tmpdir(), "share-test-"));
+const PORT = Number(process.env.SHARE_TEST_PORT || 8798), B = `http://localhost:${PORT}`, T = mkdtempSync(join(tmpdir(), "share-test-"));
 const env = { ...process.env, SHARE_STATE: join(T, "state"), SHARE_CONF: join(T, "conf"), WRANGLER_SEND_METRICS: "false" };
 const words = "The kettle in the corner takes four minutes and nobody has ever complained about it because the window shows the harbour".split(" ");
 let seed = 7; const any = () => words[(seed = (seed * 48271) % 2147483647) % words.length];
