@@ -31,7 +31,7 @@ If your agents know about `share`, delete that section from their instructions, 
 
 <details><summary>Without Homebrew, on Windows, or through an agent</summary>
 
-`share` needs Python 3.9 and Node 20 or newer.
+All `share` needs is Python 3.9 or newer.
 
 - **npm:** `npm install -g github:feynnon/share-html`. The same line updates it, `npm uninstall -g share-html` removes it.
 - **Source:** `git clone https://github.com/feynnon/share-html && ln -s "$PWD/share-html/share" ~/.local/bin/share`. `git pull` updates it.
@@ -71,7 +71,7 @@ On the page, you get two buttons. **Share** sets who may open it. To comment, se
 
 ## How it works
 
-`share` is a small command line tool. It copies the page into a local folder and deploys that folder as one Cloudflare Worker.
+`share` is one Python script without dependencies. It copies the page into a local folder and uploads what changed to one Cloudflare Worker. The last call puts everything online at once; until then the version before stays complete.
 
 - `worker.js` runs before every request and decides who may read. It also stores access rights and comments, in a SQLite Durable Object that is part of the same Worker.
 - `ui.js` draws the buttons. The Worker adds it on delivery. People with a read-only link get no script from us.
@@ -105,7 +105,7 @@ share-html is for when you want little: it takes any HTML file as it is, needs o
 
 ## Develop
 
-`npm ci && ./test.sh && python3 test-cloud.py` runs the Worker locally, checks who gets what, and goes the whole way from `share setup` to a comment against a stand-in for Cloudflare. No account needed. `npx playwright-core install chromium webkit && node test-browser.mjs` checks in real browsers, at five window sizes, that commenting doesn't move the text. After a change to `worker.js` or `ui.js`, publish any page: every publish takes them along.
+`npm ci && npm test` runs the Worker locally, checks who gets what, and goes the whole way from `share setup` to a comment against a stand-in for Cloudflare. No account needed; Node is only for these tests. `npx playwright-core install chromium webkit && node test-browser.mjs` checks in real browsers, at five window sizes, that commenting doesn't move the text. After a change to `worker.js` or `ui.js`, publish any page: every publish takes them along.
 
 [Changes](CHANGELOG.md) · [Report a problem](https://github.com/feynnon/share-html/issues)
 

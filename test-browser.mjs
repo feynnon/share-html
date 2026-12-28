@@ -21,10 +21,8 @@ const PAGES = {
 };
 for (const [name, html] of Object.entries(PAGES)) { mkdirSync(join(T, "state/site", name), { recursive: true }); writeFileSync(join(T, "state/site", name, "index.html"), html); }
 const build = (version) => execFileSync("python3", ["-c", `
-import sys;sys.dont_write_bytecode=True
-import importlib.machinery,importlib.util
-l=importlib.machinery.SourceFileLoader("share","share");m=importlib.util.module_from_spec(importlib.util.spec_from_loader("share",l));l.exec_module(m)
-m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1];m.build({"long":{"updated":v},"inner":{"updated":v}})`, version], { env, stdio: "inherit" });
+import sys,test_dev;m=test_dev.load()
+m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1];test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v}})`, version], { env, stdio: "inherit" });
 let version = 1; build("1");
 const key = readFileSync(join(T, "conf/owner-key"), "utf8").trim();
 const server = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--port", PORT, "--config", join(T, "state/build/wrangler.json")], { env, stdio: "ignore", detached: true });

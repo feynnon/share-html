@@ -9,6 +9,9 @@ import base64, contextlib, email, http.server, json, os, pty, re, select, shutil
 import urllib.error, urllib.request
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+import test_dev
+
 HERE = Path(__file__).resolve().parent
 PORT = int(os.environ.get("SHARE_TEST_PORT", 8797)) + 10
 WRANGLER = HERE / "node_modules/.bin/wrangler"
@@ -49,6 +52,9 @@ class Fake:
                 path = self.path.partition("?")[0]
                 fake.calls.append((self.command, path))
                 hit = next((t for t in fake.trouble if t["times"] and re.search(t["at"], f"{self.command} {path}")), None)
+                if hit and hit.get("after", 0):
+                    hit["after"] -= 1
+                    hit = None
                 if hit:
                     hit["times"] -= 1
                     if hit["status"] == 0:  # the line goes dead
@@ -126,8 +132,8 @@ class Fake:
         if what == "settings":
             return 200, {"bindings": w["meta"]["bindings"]}
         if what == "script-settings":
-            w["meta"].update(json.loads(body))
-            return 200, {}
+            w["meta"].update(json.loads(body or "{}"))
+            return 200, {"observability": w["meta"].get("observability")}
         if what == "deployments":
             if method == "POST":
                 w["meta"].update({k: v for k, v in json.loads(body).items() if k == "code_update_strategy"})
@@ -173,19 +179,10 @@ class Fake:
         w, live = self.worker, self.folder / "live"
         shutil.rmtree(live, ignore_errors=True)
         (live / "files").mkdir(parents=True)
-        for n, (_, content) in w["modules"].items():
-            (live / n).write_bytes(content)
         for p, (content, _) in w["files"].items():
             (live / "files" / p[1:]).parent.mkdir(parents=True, exist_ok=True)
             (live / "files" / p[1:]).write_bytes(content)
-        bound = w["meta"]["bindings"]
-        (live / "wrangler.json").write_text(json.dumps({
-            "name": w["name"], "main": w["meta"]["main_module"], "no_bundle": True, "compatibility_date": w["meta"]["compatibility_date"],
-            "rules": [{"type": "Text", "globs": ["**/*.txt"]}, {"type": "ESModule", "globs": ["**/*.js"]}],
-            "assets": {"directory": "files", "binding": next(b["name"] for b in bound if b["type"] == "assets"), **w["meta"]["assets"]["config"]},
-            "durable_objects": {"bindings": [{"name": b["name"], "class_name": b["class_name"]} for b in bound if b["type"] == "durable_object_namespace"]},
-            "migrations": [{"tag": "v1", "new_sqlite_classes": ["Store"]}],
-            "vars": {b["name"]: b["text"] for b in bound if b["type"] == "plain_text"}}))
+        test_dev.write(live, w["name"], {n: c for n, (_, c) in w["modules"].items()}, w["meta"], "files")
         self.process = subprocess.Popen(
             [str(WRANGLER), "dev", "--local", "--port", str(PORT + 1), "--config", str(live / "wrangler.json"), "--persist-to", str(self.folder / "state")],
             stdout=open(self.folder / "log", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
@@ -214,11 +211,11 @@ class Fake:
 class Home:
     """A computer with its own settings, pages and agents."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, api=f"http://localhost:{PORT}/client/v4"):
         self.dir = Path(folder)
         (self.dir / ".claude").mkdir(parents=True)
         self.env = {**os.environ, "HOME": str(self.dir), "SHARE_STATE": str(self.dir / "state"), "SHARE_CONF": str(self.dir / "conf"),
-                    "CLOUDFLARE_API_BASE_URL": f"http://localhost:{PORT}/client/v4", "BROWSER": "true"}
+                    "CLOUDFLARE_API_BASE_URL": api, "BROWSER": "true"}
         self.env.pop("CLOUDFLARE_API_TOKEN", None)
         self.cmd = [sys.executable, "-c", RUN, os.environ.get("SHARE_BIN") or str(HERE / "share")]
 
@@ -251,13 +248,45 @@ class Home:
 
     heard = ""
 
+    def with_wrangler(self, worker, token):
+        """What share-html 1.0 did: the same Worker, bundled and deployed by Wrangler."""
+        share = test_dev.load()
+        share.STATE, share.CONF, share.KEY_FILE = self.dir / "state", self.dir / "conf", self.dir / "conf/owner-key"
+        share.SITE, share.BUILD, share.LIVE = share.STATE / "site", share.STATE / "build", share.STATE / "build/site"
+        share.PAGES = share.STATE / "pages.json"
+        share.CONFIG.update(json.loads((share.CONF / "config.json").read_text()))
+        modules, settings = share.build(share.load())
+        old = self.dir / "old"
+        old.mkdir(exist_ok=True)
+        for name, _, content in modules:
+            (old / name).write_bytes(content)
+        (old / "wrangler.json").write_text(json.dumps({
+            "name": worker, "main": "worker.js", "compatibility_date": "2026-12-01", "workers_dev": True, "preview_urls": False,
+            "assets": {"directory": str(share.LIVE), "binding": "ASSETS", "run_worker_first": True},
+            "durable_objects": {"bindings": [{"name": "STORE", "class_name": "Store"}]},
+            "migrations": [{"tag": "v1", "new_sqlite_classes": ["Store"]}],
+            "vars": {b["name"]: b["text"] for b in settings["bindings"] if "text" in b}}))
+        r = subprocess.run([str(WRANGLER), "deploy", "--config", str(old / "wrangler.json")], cwd=old, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env={**self.env, "CLOUDFLARE_API_TOKEN": token, "CI": "1", "WRANGLER_SEND_METRICS": "false",
+                                                          "CLOUDFLARE_ACCOUNT_ID": json.loads((share.CONF / "account.json").read_text())["id"]})
+        return r.returncode, r.stdout + r.stderr
 
-def get(url, key=None):
+
+def get(url, key=None, **more):
+    """workers.dev turns away Python's own User-Agent."""
+    headers = {"User-Agent": "share-html-test/1", **({"Cookie": f"__Host-share={key}"} if key else {}), **more.pop("headers", {})}
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"Cookie": f"__Host-share={key}"} if key else {}), timeout=20) as r:
-            return r.status, r.read().decode()
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers, **more), timeout=20) as r:
+            return r.status, r.read().decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, ""
+
+
+def guest_says(url, text):
+    home, _, rest = url.partition("://")[2].partition("/")
+    origin = url.partition("://")[0] + "://" + home
+    return get(origin + "/_api/comments", method="POST", headers={"Origin": origin},
+               data=json.dumps({"slug": rest.split("/")[0], "path": "", "body": text, "name": "Guest"}).encode())[0]
 
 
 def main():
@@ -302,9 +331,7 @@ def scenario(tmp, fake):
     ok("strangers don't get it, the owner does", get(url)[0] == 401 and "first" in get(url, key)[1])
     code, out = me.share("access", url, "feedback")
     ok("shared for comments", code == 0 and get(url)[0] == 200, out)
-    r = urllib.request.Request(url.split("/report")[0] + "/_api/comments", method="POST", headers={"Origin": f"http://localhost:{PORT + 1}"},
-                               data=json.dumps({"slug": url.split("/")[3], "path": "", "body": "too short", "name": "Guest"}).encode())
-    urllib.request.urlopen(r)
+    guest_says(url, "too short")
     page.write_text(page.read_text().replace("first", "second"))
     code, out = me.share(page)
     ok("new version, same link", code == 0 and out.split()[0] == url and "second" in get(url)[1] and "1 open comment" in out, out)
@@ -327,9 +354,99 @@ def scenario(tmp, fake):
     code, out = me.share("rm", url)
     ok("offline", code == 0 and get(url, key)[0] == 404, out)
 
+    # ---------- the test for a real account, on this one ----------
+    real = [sys.executable, str(HERE / "test-real.py"), "--token-file", str(other.dir / "t")]
+    fake.worker["name"] = "share-test"
+    r = subprocess.run(real, env=me.env, capture_output=True, text=True)
+    ok("test-real.py leaves an existing share-test alone", r.returncode and "already" in r.stderr and fake.worker, r.stdout + r.stderr)
+    fake.stop()
+    fake.worker = None
+    shutil.rmtree(tmp / "state", ignore_errors=True)
+    r = subprocess.run(real, env=me.env, capture_output=True, text=True)
+    ok("test-real.py works", r.returncode == 0 and not fake.worker, r.stdout + r.stderr)
+
 
 def more(tmp, fake, me, page, url, key):
-    pass
+    # ---------- whatever breaks on the way, the version before stays complete ----------
+    before = {f: (me.dir / "state" / f).read_bytes() for f in ("pages.json", f"site/{url.split('/')[3]}/index.html")}
+    good = page.read_text()
+    page.write_text(good.replace("second", "third"))
+    (me.dir / "more").mkdir()
+    for n in range(8):
+        (me.dir / f"more/{n}.txt").write_text(f"file {n}")
+    page.write_text(page.read_text() + "".join(f'<a href="more/{n}.txt">{n}</a>' for n in range(8)))
+    for name, *trouble in (
+            ("the upload fails", "assets/upload$", 500, 0), ("only the second group fails", "assets/upload$", 500, 1),
+            ("the upload token has expired", "assets/upload$", 401, 0), ("the line goes dead", "assets/upload$", 0, 1),
+            ("no upload session", "assets-upload-session$", 503, 0), ("too many requests", "assets/upload$", 429, 0),
+            ("the last step fails", "PUT .*/scripts/share$", 500, 0), ("the line goes dead at the last step", "PUT .*/scripts/share$", 0, 0),
+            ("the Worker's state can't be read", "GET .*/workers/scripts$", 403, 0), ("the address can't be read", "GET .*/share/subdomain$", 500, 0)):
+        fake.trouble = [dict(zip(("at", "status", "after"), trouble), times=99)]
+        fake.blobs = {h: b for h, b in fake.blobs.items() if b"file " not in b[0]}
+        code, out = me.share(page)
+        ok(f"{name}: old version stays", code and "stays online" in out and "Traceback" not in out and "second" in get(url)[1]
+           and all((me.dir / "state" / f).read_bytes() == b for f, b in before.items()), out)
+    fake.trouble, calls = [], len(fake.calls)
+    for tag in (None, "v2"):
+        fake.worker["tag"] = tag
+        code, out = me.share(page)
+        ok(f"a Worker with the store {tag} is left alone", code and "Nothing was changed" in out and "second" in get(url)[1], out)
+    fake.worker["tag"] = "v1"
+    ok("… and nothing was sent", all(m == "GET" for m, _ in fake.calls[calls:]), fake.calls[calls:])
+    fake.trouble = [{"at": "assets/upload$", "status": s, "times": 1} for s in (429, 0)] + [{"at": "PUT .*/scripts/share$", "status": 502, "times": 1}]
+    calls = len(fake.calls)
+    code, out = me.share(page)
+    groups = sum(p.endswith("/assets/upload") for _, p in fake.calls[calls:]) - 2
+    ok("a hiccup is no failure, and several groups arrive", code == 0 and groups >= 3 and "third" in get(url)[1]
+       and all(get(f"{url}more/{n}.txt") == (200, f"file {n}") for n in range(8)), f"{groups} {out}")
+    calls = len(fake.calls)
+    me.share(page)
+    ok("unchanged files are not sent again", not any(p.endswith("/assets/upload") for _, p in fake.calls[calls:]))
+
+    # ---------- two agents at once ----------
+    both, said = [me.dir / "left.html", me.dir / "right.html"], {}
+    for p in both:
+        p.write_text(f"<title>{p.stem}</title>{p.stem} side")
+    jobs = [threading.Thread(target=lambda p=p: said.update({p.stem: me.share(p)})) for p in both]
+    [j.start() for j in jobs]
+    [j.join() for j in jobs]
+    ok("two at once: both online, nothing lost", all(c == 0 and f"{s} side" in get(o.split()[0], key)[1] for s, (c, o) in said.items())
+       and "third" in get(url)[1] and len(json.loads((me.dir / "state/pages.json").read_text())) == 3, said)
+
+    # ---------- the same result as with Wrangler ----------
+    zoo = me.dir / "zoo"
+    zoo.mkdir()
+    (zoo / "index.html").write_text("<title>Zoo</title><h2>All kinds</h2>")
+    (zoo / "Größe & Maß.txt").write_text("ä")
+    for end in test_dev.load().TYPES:
+        (zoo / f"a.{end}").write_text(f"a {end}")
+    for name in ("b.JPG", "b.weird", "noending"):
+        (zoo / name).write_text(name)
+    code, out = me.share(zoo)
+
+    def state():
+        w = fake.worker
+        return {"files": {p: (c, t) for p, (c, t) in w["files"].items()}, "address": w["address"], "tags": w["tags"], "store": w["tag"],
+                **{k: sorted(v, key=lambda b: json.dumps(b, sort_keys=True)) if k in ("bindings", "keep_bindings") else v for k, v in w["meta"].items()}}
+    ours, address = state(), dict(fake.worker["address"])
+    fake.stop()
+    fake.worker = None
+    shutil.rmtree(tmp / "state")
+    codes = [me.with_wrangler("share", "good-token") for _ in range(2)]
+    theirs = state()
+    ok("Wrangler still works for the comparison", [c for c, _ in codes] == [0, 0], codes[-1][1][-600:])
+    for k in sorted({*ours, *theirs}):
+        ok(f"same as Wrangler: {k}", ours.get(k) == theirs.get(k), f"\n  ours   {str(ours.get(k))[:900]}\n  theirs {str(theirs.get(k))[:900]}")
+
+    # ---------- from a Worker that Wrangler made ----------
+    me.share("access", url, "feedback")
+    guest_says(url, "from the old days")
+    fake.worker["address"] = {"enabled": True, "previews_enabled": True}
+    page.write_text(page.read_text().replace("third", "fourth"))
+    code, out = me.share(page)
+    ok("switching over keeps access and comments", code == 0 and "fourth" in get(url)[1] and "from the old days" in me.share("comments", url)[1], out)
+    ok("previews are off again", fake.worker["address"] == address, fake.worker["address"])
+    ok("share never deletes a Worker or its store", not any(m == "DELETE" for m, _ in fake.calls) and "deleted_classes" not in (HERE / "share").read_text())
 
 
 if __name__ == "__main__":

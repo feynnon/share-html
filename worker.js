@@ -3,7 +3,7 @@
 // comments, live in one Durable Object (SQLite, part of this Worker).
 // OWNER_HASH is the SHA-256 of the owner key; Cloudflare never stores the key.
 import { DurableObject } from "cloudflare:workers";
-import PAGES from "./pages.json";
+import PAGES from "./pages.js"; // written by `share` with each publish
 import UI from "./ui.txt";
 
 const COOKIE = "__Host-share";

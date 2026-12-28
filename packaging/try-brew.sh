@@ -19,7 +19,7 @@ brew style "$F"; brew audit --strict --formula "$F"
 ' "$(brew --repository "$TAP")/Formula/share-html.rb"; rm -f "$(brew --repository "$TAP")/Formula/share-html.rb.bak"
 time brew install --formula "$F"
 brew test "$F"
-du -sh "$(brew --cellar)/share-html"; head -1 "$(brew --prefix share-html)/libexec/bin/share"
+du -sh "$(brew --cellar)/share-html"; head -1 "$(brew --prefix share-html)/libexec/share"
 if [ "${1:-}" = --link ]; then
   hash -r; [ "$(command -v share)" = "$(brew --prefix)/bin/share" ]; share --version
   if [ -d node_modules ]; then SHARE_BIN=$(command -v share) python3 test-cloud.py; fi  # the whole way, with the installed command

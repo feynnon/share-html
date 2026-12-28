@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """share: put a local HTML page online, private by default. See README.md."""
-import argparse, base64, contextlib, getpass, hashlib, html, json, os, pwd, re, secrets, shutil
+import argparse, base64, contextlib, getpass, hashlib, html, http.client, json, os, pwd, re, secrets, shutil
 import subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request, webbrowser
 from html.parser import HTMLParser
 from pathlib import Path
@@ -30,6 +30,16 @@ AGENTS = {"Claude Code": Path.home() / ".claude/CLAUDE.md", "Codex": Path.home()
 AUDIENCE = {"private": "private: only your own signed-in devices can open it",
             "link": "anyone with this link can read it",
             "feedback": "anyone with this link can read it and comment"}
+TYPES = {end: kind for kind, *ends in map(str.split, """
+text/calendar ics|text/css css|text/csv csv|text/html html htm|text/javascript js mjs|text/jsx jsx|text/markdown md markdown
+text/plain txt log text|text/tab-separated-values tsv|text/vtt vtt|text/yaml yaml yml|application/epub+zip epub
+application/geo+json geojson|application/json json map|application/manifest+json webmanifest|application/pdf pdf|application/toml toml
+application/vnd.ms-fontobject eot|application/vnd.openxmlformats-officedocument.presentationml.presentation pptx
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet xlsx|application/wasm wasm|application/x-sh sh|application/xml xml
+application/vnd.openxmlformats-officedocument.wordprocessingml.document docx|application/zip zip|audio/mp4 m4a|audio/mpeg mp3
+audio/ogg ogg|audio/wav wav|font/otf otf|font/ttf ttf|font/woff woff|font/woff2 woff2|image/avif avif|image/bmp bmp|image/gif gif
+image/heic heic|image/jpeg jpg jpeg|image/png png|image/svg+xml svg|image/tiff tiff tif|image/vnd.microsoft.icon ico|image/webp webp
+model/gltf-binary glb|model/gltf+json gltf|video/mp4 mp4|video/quicktime mov|video/webm webm""".strip().replace("\n", "|").split("|")) for end in ends}
 MAX_FILE, MAX_FILES = 25 * 1024 * 1024, 20_000
 SINGLE = {".html", ".htm", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
 SECRET = re.compile(
@@ -292,17 +302,33 @@ class CloudflareError(Exception):
         super().__init__(f"Cloudflare says: {said} ({status})" if status else f"can't reach Cloudflare ({said})")
 
 
-def cloudflare(path, method="GET", body=None, key=None):
-    req = urllib.request.Request(API + path, method=method, data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Authorization": f"Bearer {key or token()}", "User-Agent": "share-html/1",
-                                          "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)["result"]
-    except urllib.error.HTTPError as e:
-        raise CloudflareError(e.code, e.read().decode(errors="replace")) from None
-    except OSError as e:
-        raise CloudflareError(0, str(getattr(e, "reason", e))) from None
+def cloudflare(path, method="GET", body=None, key=None, kind="application/json", tries=4):
+    """One call to Cloudflare's API. Busy servers and broken lines get another chance."""
+    data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
+    for left in reversed(range(tries)):
+        req = urllib.request.Request(API + path, method=method, data=data, headers={
+            "Authorization": f"Bearer {key or token()}", "User-Agent": "share-html/1", "Content-Type": kind})
+        try:
+            with urllib.request.urlopen(req, timeout=30 if len(data or b"") < 100_000 else 900) as r:
+                return json.load(r)["result"]
+        except urllib.error.HTTPError as e:
+            error, again = CloudflareError(e.code, e.read().decode(errors="replace")), e.code == 429 or e.code >= 500
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            error, again = CloudflareError(0, str(getattr(e, "reason", e))), True
+        if not again or not left:
+            raise error
+        time.sleep(2 ** (tries - 1 - left))
+
+
+def multipart(parts):
+    """parts: [(name, content type or None, bytes)]"""
+    line = secrets.token_hex(20)
+    out = []
+    for name, kind, content in parts:
+        out.append(f'--{line}\r\nContent-Disposition: form-data; name="{name}"'
+                   + (f'; filename="{name}"\r\nContent-Type: {kind}' if kind else "") + "\r\n\r\n")
+        out += [content, "\r\n"]
+    return b"".join(p if isinstance(p, bytes) else p.encode() for p in [*out, f"--{line}--\r\n"]), f"multipart/form-data; boundary={line}"
 
 
 def account():
@@ -317,33 +343,80 @@ def home():
 
 
 def build(pages):
+    """Fills LIVE and returns the Worker: its modules and its settings."""
     BUILD.mkdir(parents=True, exist_ok=True)
     SITE.mkdir(parents=True, exist_ok=True)
     if sum(1 for f in SITE.rglob("*") if f.is_file()) > MAX_FILES:
         die("over Cloudflare's limit of 20,000 files; remove old pages with `share rm`")
     stage()
-    shutil.copy(REPO / "worker.js", BUILD / "worker.js")
-    shutil.copy(REPO / "ui.js", BUILD / "ui.txt")  # .txt: the Worker serves it, it doesn't run it
-    write_atomic(BUILD / "pages.json", json.dumps({s: p["updated"] for s, p in pages.items()}))
-    write_atomic(BUILD / "wrangler.json", json.dumps({
-        "name": CONFIG["worker"], "main": "worker.js", "compatibility_date": "2026-12-01",
-        "workers_dev": True, "preview_urls": False,
-        "assets": {"directory": str(LIVE), "binding": "ASSETS", "run_worker_first": True},
-        "durable_objects": {"bindings": [{"name": "STORE", "class_name": "Store"}]},
-        "migrations": [{"tag": "v1", "new_sqlite_classes": ["Store"]}],
-        "vars": {"OWNER_HASH": hashlib.sha256(owner_key().encode()).hexdigest(), "OWNER_NAME": CONFIG["name"],
-                 "UI_LANG": CONFIG["lang"]}}))
+    code, listing = "application/javascript+module", json.dumps({s: p["updated"] for s, p in pages.items()})
+    modules = [("worker.js", code, (REPO / "worker.js").read_bytes()),
+               ("pages.js", code, f"export default {listing};\n".encode()),
+               ("ui.txt", "text/plain", (REPO / "ui.js").read_bytes())]  # .txt: the Worker serves it, it doesn't run it
+    texts = {"OWNER_HASH": hashlib.sha256(owner_key().encode()).hexdigest(), "OWNER_NAME": CONFIG["name"], "UI_LANG": CONFIG["lang"]}
+    settings = {
+        "main_module": "worker.js", "compatibility_date": "2026-12-01", "compatibility_flags": [],
+        "bindings": [*({"type": "plain_text", "name": n, "text": v} for n, v in texts.items()),
+                     {"type": "durable_object_namespace", "name": "STORE", "class_name": "Store"}, {"type": "assets", "name": "ASSETS"}],
+        "assets": {"config": {"run_worker_first": True}},
+        "observability": {"enabled": False},  # new Workers log every visit unless told not to
+        "code_update_strategy": {"mode": "deferred", "max_delay": 300}, "keep_bindings": ["secret_text", "secret_key"]}
+    return modules, settings
+
+
+STORE_VERSION = "v1"  # the Durable Object with access rights and comments is created once, and never again
+
+
+def upload_files(base, worker):
+    """Uploads what Cloudflare doesn't have yet. Returns the receipt for all files of LIVE."""
+    manifest, by_hash = {}, {}
+    for f in sorted(LIVE.rglob("*")):
+        if f.is_file():
+            kind, content = TYPES.get(f.suffix[1:].lower(), "application/null"), f.read_bytes()  # null: no type
+            kind += "; charset=utf-8" if kind.startswith("text/") else ""
+            name = hashlib.sha256(kind.encode() + b"\0" + content).hexdigest()[:32]
+            manifest["/" + f.relative_to(LIVE).as_posix()] = {"hash": name, "size": len(content)}
+            by_hash[name] = (f, kind)
+    session = cloudflare(f"{base}/scripts/{worker}/assets-upload-session", "POST", {"manifest": manifest})
+    receipt = None if session["buckets"] else session["jwt"]
+    for bucket in session["buckets"]:
+        body, kind = multipart([(h, by_hash[h][1], base64.b64encode(by_hash[h][0].read_bytes())) for h in bucket])
+        receipt = (cloudflare(f"{base}/assets/upload?base64=true", "POST", body, session["jwt"], kind) or {}).get("jwt") or receipt
+    if not receipt:
+        raise CloudflareError(200, "no receipt for the uploaded files")
+    return receipt
 
 
 def deploy(pages):
-    acc = account()
-    build(pages)
-    env = {**os.environ, "CLOUDFLARE_API_TOKEN": token(), "CLOUDFLARE_ACCOUNT_ID": acc["id"],
-           "WRANGLER_SEND_METRICS": "false", "CI": "1"}
-    r = subprocess.run([str(REPO / "node_modules/.bin/wrangler"), "deploy", "--config", str(BUILD / "wrangler.json")],
-                       env=env, cwd=BUILD, capture_output=True, text=True)
-    if r.returncode:
-        die("deploy failed, nothing changed online:\n" + (r.stdout + r.stderr)[-2500:])
+    """The last call puts everything online at once. Until then the old version stays complete."""
+    worker, base = CONFIG["worker"], f"/accounts/{account()['id']}/workers"
+    address, wanted = f"{base}/scripts/{worker}/subdomain", {"enabled": True, "previews_enabled": False}
+    modules, settings = build(pages)
+    try:
+        found = cloudflare(f"{base}/scripts")
+        if not isinstance(found, list):
+            raise CloudflareError(200, "no list of your Workers")
+        there = next((w for w in found if w["id"] == worker), None)
+        if not there:
+            settings["migrations"] = {"new_tag": STORE_VERSION, "steps": [{"new_sqlite_classes": ["Store"]}]}
+        elif there.get("migration_tag") != STORE_VERSION:
+            die(f"the Worker {worker} on your Cloudflare account doesn't come from this version of share-html "
+                f"(its store: {there.get('migration_tag')}). Nothing was changed")
+        else:
+            settings["tags"] = there.get("tags") or []
+            now = cloudflare(address)
+            if any(now.get(k) != v for k, v in wanted.items()):
+                cloudflare(address, "POST", wanted)
+        settings["assets"]["jwt"] = upload_files(base, worker)
+        body, kind = multipart([("metadata", None, json.dumps(settings).encode()), *modules])
+        cloudflare(f"{base}/scripts/{worker}?excludeScript=true", "PUT", body, kind=kind)
+    except CloudflareError as e:
+        die(f"not published, the version before stays online. {e}")
+    if not there:
+        try:
+            cloudflare(address, "POST", wanted)
+        except CloudflareError as e:
+            die(f"uploaded, but its address isn't switched on yet. {e}\nRun share setup once more")
     return home()
 
 

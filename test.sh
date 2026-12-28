@@ -3,14 +3,13 @@
 set -u; cd "$(dirname "$0")"; T=$(mktemp -d); PORT=${SHARE_TEST_PORT:-8797}; fail=0
 export SHARE_STATE=$T/state SHARE_CONF=$T/conf
 python3 - "$T" <<'P'
-import sys;sys.dont_write_bytecode=True
-import importlib.machinery,importlib.util,pathlib
-l=importlib.machinery.SourceFileLoader("share","share");m=importlib.util.module_from_spec(importlib.util.spec_from_loader("share",l));l.exec_module(m)
+import pathlib,sys,test_dev
+m=test_dev.load()
 T=pathlib.Path(sys.argv[1])
 for s in("priv-a","link-b","ghost-c","feed-d"):
     d=m.SITE/s;d.mkdir(parents=True);(d/"index.html").write_text(f"<title>{s}</title>geheim-{s}<h2>Teil eins</h2>");(d/"x.svg").write_text("<svg/>")
 m.CONFIG["name"]="Alex";m.CONFIG["lang"]="de"
-m.build({"priv-a":{"updated":"1"},"link-b":{"updated":"1"},"feed-d":{"updated":"1"}})
+test_dev.build(m,{"priv-a":{"updated":"1"},"link-b":{"updated":"1"},"feed-d":{"updated":"1"}})
 # every heading gets a link, and keeps it in the next version
 def ids(old,new):
     a,b=T/"old.html",T/"new.html";a.write_bytes(old.encode());b.write_bytes(new.encode());a.write_bytes(m.with_anchors(a,T/"none"));out=m.with_anchors(b,a).decode()
