@@ -221,7 +221,7 @@ export default {
     page.headers.delete("ETag");
     if (res.status !== 200 || req.headers.has("X-Share-Raw") || (!owner && access !== "feedback")) return page;
     return new HTMLRewriter().onDocument({
-      end(end) { end.append(`<script src="/_ui.js" data-lang="${env.UI_LANG}" defer></script>`, { html: true }); },
+      end(end) { end.append(`<script src="/_ui.js" data-lang="${env.UI_LANG}" data-version="${PAGES[slug]}" defer></script>`, { html: true }); },
     }).transform(page);
   },
 };

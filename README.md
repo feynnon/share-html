@@ -50,6 +50,8 @@ share rule                     # the instructions for your agents, to paste anyw
 
 On the page, you get two buttons. **Share** sets who may open it. To comment, select any passage and press Comment: the box opens right there and the page stays where it is. A small number marks each commented passage; click it to read and answer. **Comments** lists all threads, and its target icon lets you pick an image, chart or table. "Copy the task for your agent" puts a ready message on your clipboard. The buttons are in English or German, by browser language.
 
+**New versions** appear by themselves: an open page reloads within half a minute, or as soon as you return to its window, and stays at the text you were reading. It waits while you write a comment, and it leaves the reload to you if you have typed something into the page itself.
+
 **Links to sections:** every heading has its own link, such as `…/coffee-report-k3v9x2mq7w4tz8ph/#next-step`, on every page and for every reader. Point at a heading (on a phone, tap it) and press the link button, or take it from the share dialog. `share sections <page>` lists them for your agent. A link keeps working in new versions as long as its heading keeps its text.
 
 ## How it works

@@ -5,7 +5,7 @@
   if (window.__share) return;
   window.__share = true;
 
-  const wanted = document.currentScript?.dataset.lang;
+  const wanted = document.currentScript?.dataset.lang, version = document.currentScript?.dataset.version || "";
   const lang = (wanted && wanted !== "auto" ? wanted : navigator.language || "en").startsWith("de") ? "de" : "en";
   const TEXT = {
     en: {
@@ -23,7 +23,7 @@
       onlyMe: "Only me", onlyMeHint: "Only your signed-in devices", link: "Anyone with the link: read", linkHint: "They don't see your comments",
       feedback: "Anyone with the link: comment", feedbackHint: "They also see all comments so far",
       share: "Share", shareTitle: "Share this page", who: "Who can open this page?", linkCopied: "Link copied", copyLink: "Copy link",
-      reload: "Load new version", open: (n) => `Comments, ${n} open`, click: "Click an image or element",
+      reload: "Load new version", updated: "Updated to the new version", open: (n) => `Comments, ${n} open`, click: "Click an image or element",
       thread: (n) => (n > 1 ? `Open comment with ${n - 1} ${n > 2 ? "replies" : "reply"}` : "Open comment"),
       section: "Copy link to this section", here: (t) => `Copy link to “${t}”`,
     },
@@ -42,7 +42,7 @@
       onlyMe: "Nur ich", onlyMeHint: "Nur deine angemeldeten Geräte", link: "Alle mit dem Link: lesen", linkHint: "Deine Kommentare sehen sie nicht",
       feedback: "Alle mit dem Link: kommentieren", feedbackHint: "Sie sehen auch alle bisherigen Kommentare",
       share: "Teilen", shareTitle: "Seite teilen", who: "Wer darf die Seite öffnen?", linkCopied: "Link kopiert", copyLink: "Link kopieren",
-      reload: "Neue Version laden", open: (n) => `Kommentare, ${n} offen`, click: "Klicke auf ein Bild oder Element",
+      reload: "Neue Version laden", updated: "Neue Version geladen", open: (n) => `Kommentare, ${n} offen`, click: "Klicke auf ein Bild oder Element",
       thread: (n) => (n > 1 ? `Kommentar mit ${n - 1} ${n > 2 ? "Antworten" : "Antwort"} öffnen` : "Kommentar öffnen"),
       section: "Link zu diesem Abschnitt kopieren", here: (t) => `Link zu „${t}“ kopieren`,
     },
@@ -51,7 +51,7 @@
   const slug = location.pathname.split("/")[1];
   const path = location.pathname.split("/").slice(2).join("/").replace(/(^|\/)index(\.html)?$/, "$1").replace(/\.html?$/, "");
   const pageUrl = location.origin + location.pathname;
-  let data = null, version = null, panel = false, dialog = false, picking = false, showDone = false;
+  let data = null, panel = false, dialog = false, picking = false, showDone = false;
   let draft = null;        // {anchor} while a new comment is being written
   let active = null;       // id of the comment whose passage is lit up
   let selected = null;     // anchor of the current text selection
@@ -302,11 +302,44 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   const load = async () => {
     const next = await call("GET", "page");
     const same = JSON.stringify(next) === JSON.stringify(data);
-    data = next; version ??= next.version;
+    data = next;
     return !same;
   };
   const busy = () => [...root.querySelectorAll("textarea")].some((t) => t.value.trim());
-  const refresh = async () => { if (await load()) busy() ? paint() : render(); };
+  const refresh = async () => { if (await load()) busy() ? paint() : render(); update(); };
+
+  // ---------- a new version loads by itself, at the same place ----------
+  const newer = () => data.version > version; // some servers still answer with the old one for a few seconds
+  const NEXT = `share-next:${location.pathname}`;
+  let typed = false; // something was entered into the page itself; a reload would lose it
+  const reload = () => {
+    const spot = letterOf(kept) || reading(), state = { at: Date.now(), panel, ids: box?.ids, open: [...document.querySelectorAll("details[open] > summary")].map(nameOf) };
+    if (spot && !spot.nodeType) {
+      const r = document.createRange(), n = spot.startContainer, i = spot.startOffset; r.setStart(n, i); r.setEnd(n, Math.min(n.length, i + 80));
+      Object.assign(state, { anchor: anchorFromRange(r), top: rectOf(spot).top });
+    }
+    try { sessionStorage.setItem(NEXT, JSON.stringify(state)); } catch {}
+    location.reload();
+  };
+  const last = (() => { try { const s = JSON.parse(sessionStorage.getItem(NEXT)); return s && Date.now() - s.at < 60000 ? s : null; } catch { return null; } })();
+  const update = () => {
+    if (!newer() || busy() || typed || dialog || picking || draft || !getSelection().isCollapsed || last && Date.now() - last.at < 20000) return;
+    if ([...document.querySelectorAll("video,audio")].some((m) => !m.paused)) return;
+    reload();
+  };
+  const resume = () => {
+    if (!last || last.shown) return;
+    try { sessionStorage.setItem(NEXT, JSON.stringify({ ...last, shown: true })); } catch {}
+    for (const s of document.querySelectorAll("details:not([open]) > summary")) if (last.open?.includes(nameOf(s))) s.parentElement.open = true;
+    const back = () => {
+      const r = last.anchor && scrollY + last.top > 0 && locate(last.anchor, readText());
+      if (r && rectOf(r)) moveBy(r, rectOf(r).top - last.top);
+    };
+    if (last.panel) { panel = true; makeRoom(); render(); }
+    const run = ++settling; back(); for (const ms of [80, 250, 700]) setTimeout(() => { if (run === settling) back(); }, ms);
+    if (last.ids && !last.panel) setTimeout(() => showThreads(last.ids), 260);
+    const note = h("div", { class: "tip", role: "status", style: "padding:9px 16px" }, TEXT.updated); root.append(note); setTimeout(() => note.remove(), 2500);
+  };
   // The page moves aside for the comments; where they come up from below it gets room to scroll its end above them.
   const makeRoom = () => {
     const s = document.documentElement.style;
@@ -379,7 +412,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
       try {
         if (name) store.set("share-name", name.value.trim());
         await send(box.value, name ? name.value : undefined);
-        box.value = ""; await load(); render();
+        box.value = ""; await load(); render(); update();
       } catch (x) { err.textContent = x instanceof TypeError ? TEXT.offline : x.message; ok.disabled = false; }
     } }, name, box, err, h("div", { class: "row" }, h("span", { class: "grow" }), cancel && h("button", { type: "button", onclick: cancel }, TEXT.cancel), ok));
     box.addEventListener("keydown", (e) => {
@@ -451,7 +484,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     if (dialog) hideSection();
     layer.replaceChildren(...[
       !panel && !picking && h("div", { class: "bar" },
-        version !== data.version && h("button", { type: "button", onclick: () => location.reload() }, TEXT.reload),
+        newer() && h("button", { type: "button", onclick: reload }, TEXT.reload),
         h("button", { type: "button", "aria-label": TEXT.open(n), onclick: () => openPanel(true) }, svg(ICON.chat), n ? String(n) : TEXT.comments),
         isOwner() && h("button", { type: "button", class: "main", "aria-expanded": dialog, onclick: () => { dialog = !dialog; render(); } }, TEXT.share)),
       dialog && !panel && drawDialog(), panel && !picking && drawPanel(),
@@ -604,8 +637,9 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   if (window.visualViewport) { visualViewport.addEventListener("resize", keyboard); visualViewport.addEventListener("scroll", keyboard); }
 
   const tick = () => { if (!document.hidden) refresh().catch(() => {}); };
-  document.addEventListener("visibilitychange", tick);
+  document.addEventListener("visibilitychange", tick); addEventListener("focus", tick);
+  document.addEventListener("input", (e) => { if (!inUi(e)) typed = true; }, true);
   setInterval(tick, 30000);
-  const start = (tries) => load().then(render).catch(() => tries ? setTimeout(start, 3000, tries - 1) : host.remove());
+  const start = (tries) => load().then(() => { render(); if (document.readyState === "complete") resume(); else addEventListener("load", resume); }).catch(() => tries ? setTimeout(start, 3000, tries - 1) : host.remove());
   start(5);
 })();

@@ -20,11 +20,12 @@ const PAGES = {
   inner: `<!doctype html><title>Inner</title><meta name="viewport" content="width=device-width"><style>${css}html,body{height:100%;overflow:hidden}main{height:100vh;overflow:auto;box-sizing:border-box}</style><main><h1>Inner scrolling</h1>${body()}</main>`,
 };
 for (const [name, html] of Object.entries(PAGES)) { mkdirSync(join(T, "state/site", name), { recursive: true }); writeFileSync(join(T, "state/site", name, "index.html"), html); }
-execFileSync("python3", ["-c", `
+const build = (version) => execFileSync("python3", ["-c", `
 import sys;sys.dont_write_bytecode=True
 import importlib.machinery,importlib.util
 l=importlib.machinery.SourceFileLoader("share","share");m=importlib.util.module_from_spec(importlib.util.spec_from_loader("share",l));l.exec_module(m)
-m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";m.build({"long":{"updated":"1"},"inner":{"updated":"1"}})`], { env, stdio: "inherit" });
+m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1];m.build({"long":{"updated":v},"inner":{"updated":v}})`, version], { env, stdio: "inherit" });
+let version = 1; build("1");
 const key = readFileSync(join(T, "conf/owner-key"), "utf8").trim();
 const server = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--port", PORT, "--config", join(T, "state/build/wrangler.json")], { env, stdio: "ignore", detached: true });
 for (let i = 0; i < 80 && !(await fetch(`${B}/robots.txt`).catch(() => null)); i++) await new Promise((ok) => setTimeout(ok, 500));
@@ -146,6 +147,24 @@ try {
     await button(page, "Comment").click(); await text.fill("Here"); await page.keyboard.press("Enter"); await pin.waitFor();
     check(`${engine}: repeated text keeps its comment in the right row`, await page.evaluate(() => Math.abs(document.querySelector("main > div").children[6].getBoundingClientRect().top - document.getElementById("share-ui").shadowRoot.querySelector(".pin").getBoundingClientRect().top) < 25));
     await pin.click(); await button(page, "Done").click(); await pin.waitFor({ state: "detached" });
+
+    // A new version arrives while the page is open: it loads by itself, the text stays in place.
+    for (const slug of ["long", "inner"]) {
+      await page.goto(`${B}/${slug}/`); await button(page, "Share").waitFor(); await mark(page, "p17", 260);
+      await page.evaluate(() => getSelection().removeAllRanges()); const a = await where(page, "p17");
+      const file = join(T, "state/site", slug, "index.html"), focus = () => page.evaluate(() => dispatchEvent(new Event("focus")));
+      writeFileSync(file, PAGES[slug].replace(/<h2>Chapter 2</, `<p id="new${++version}">A new paragraph further up. ${"More text. ".repeat(80)}</p>$&`)); build(String(version));
+      for (let i = 0; i < 60 && (await (await fetch(`${B}/_api/page?slug=${slug}`, { headers: { Authorization: `Bearer ${key}` } })).json().catch(() => ({}))).version !== String(version); i++) await new Promise((ok) => setTimeout(ok, 250));
+      if (slug === "long") {
+        await mark(page, "p17", a.top); await button(page, "Comment").click(); await page.keyboard.type("writing"); await focus(); await page.waitForTimeout(700);
+        check(`${engine}: no reload while a comment is being written`, (await page.locator(`#new${version}`).count()) === 0 && (await page.getByRole("textbox", { name: "Write a comment" }).inputValue()) === "writing");
+        await button(page, "Cancel").click();
+      }
+      await focus(); await page.locator(`#new${version}`).waitFor({ state: "attached" }); await page.getByText("Updated to the new version").waitFor(); await page.waitForTimeout(900);
+      const b = await where(page, "p17");
+      check(`${engine}: new version of ${slug} loads by itself, text stays in place`, Math.abs(a.top - b.top) < 4, `${a.top} -> ${b.top}`);
+      await focus(); await page.waitForTimeout(500); check(`${engine}: and only once`, (await page.locator(".tip").count()) <= 1 && (await button(page, "Load new version").count()) === 0);
+    }
     await browser.close();
   }
 } finally {
