@@ -37,6 +37,7 @@ share site/                    # a folder with an index.html
 share comments <page>          # open comments with their passage and the source file
 share reply <page> 3 "Fixed." --done
 share access <page> private|link|feedback
+share sections <page>          # a link to each section
 share ls
 share rm <page>                # offline at once, comments included
 share login --copy             # sign in another device, such as your phone
@@ -47,15 +48,18 @@ share rule                     # the instructions for your agents, to paste anyw
 
 ![The share dialog](docs/share.png)
 
-On the page, you get two buttons. **Share** sets who may open it. **Comments** opens the thread list: select any passage and press Comment, or use the target icon for an image, chart or table. "Copy the task for your agent" puts a ready message on your clipboard. The buttons are in English or German, by browser language.
+On the page, you get two buttons. **Share** sets who may open it. **Comments** opens the thread list: select any passage and press Comment, or use the target icon for an image, chart or table. "Copy the task for your agent" puts a ready message on your clipboard. The passage you comment on stays where it is on your screen. The buttons are in English or German, by browser language.
+
+**Links to sections:** every heading has its own link, such as `…/coffee-report-k3v9x2mq7w4tz8ph/#next-step`, on every page and for every reader. Point at a heading (on a phone, tap it) and press the link button, or take it from the share dialog. `share sections <page>` lists them for your agent. A link keeps working in new versions as long as its heading keeps its text.
 
 ## How it works
 
 `share` is a small command line tool. It copies the page into a local folder and deploys that folder as one Cloudflare Worker.
 
 - `worker.js` runs before every request and decides who may read. It also stores access rights and comments, in a SQLite Durable Object that is part of the same Worker.
-- `ui.js` draws the buttons. The Worker adds it on delivery, so your file never changes. People with a read-only link get the exact file, with no script added.
-- Your local file stays the original. Comments survive new versions. If a commented passage is gone, the comment says so.
+- `ui.js` draws the buttons. The Worker adds it on delivery. People with a read-only link get no script from us.
+- Headings without an `id` get one in the online copy, so that each section has a link. That is the only thing changed in what readers get, and ids your page already has stay as they are.
+- Your local file is never changed and stays the original. Comments survive new versions. If a commented passage is gone, the comment says so.
 
 ## Privacy and security
 
@@ -72,6 +76,8 @@ This is a young project and nobody has audited it. Think twice before you put se
 
 Cloudflare's free plan allows [100,000 requests a day, 20,000 files and 25 MiB per file](https://developers.cloudflare.com/workers/platform/limits/). Each page view and each comment check (every 30 seconds while a page is open) is a request. Above the daily limit, pages show an error until midnight UTC, and nothing is billed. (Checked December 2026.)
 
+A section link can't open a tab or menu that the page itself keeps closed (`<details>` does open), and headings that a script writes into the page get no link of their own.
+
 One computer is the publisher: the list of pages lives in `~/.local/share/share-html`. Back up that folder and `~/.config/share-html` if the pages matter to you.
 
 ## Similar tools
@@ -86,6 +92,6 @@ share-html is for when you want little: it takes any HTML file as it is, needs o
 
 ## Develop
 
-`npm install && ./test.sh` runs the Worker locally and checks who gets what. No Cloudflare account needed. After a change to `worker.js` or `ui.js`, publish any page: every deploy takes them along.
+`npm install && ./test.sh` runs the Worker locally and checks who gets what. No Cloudflare account needed. `npx playwright-core install chromium webkit && node test-browser.mjs` checks in real browsers, at five window sizes, that commenting doesn't move the text. After a change to `worker.js` or `ui.js`, publish any page: every deploy takes them along.
 
 MIT license

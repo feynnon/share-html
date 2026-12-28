@@ -24,6 +24,7 @@
       feedback: "Anyone with the link: comment", feedbackHint: "They also see all comments so far",
       share: "Share", shareTitle: "Share this page", who: "Who can open this page?", linkCopied: "Link copied", copyLink: "Copy link",
       reload: "Load new version", open: (n) => `Comments, ${n} open`, click: "Click an image or element",
+      section: "Copy link to this section", here: (t) => `Copy link to “${t}”`,
     },
     de: {
       failed: "Das hat nicht geklappt. Bitte noch einmal versuchen.", offline: "Keine Verbindung. Der Text ist noch da.",
@@ -41,6 +42,7 @@
       feedback: "Alle mit dem Link: kommentieren", feedbackHint: "Sie sehen auch alle bisherigen Kommentare",
       share: "Teilen", shareTitle: "Seite teilen", who: "Wer darf die Seite öffnen?", linkCopied: "Link kopiert", copyLink: "Link kopieren",
       reload: "Neue Version laden", open: (n) => `Kommentare, ${n} offen`, click: "Klicke auf ein Bild oder Element",
+      section: "Link zu diesem Abschnitt kopieren", here: (t) => `Link zu „${t}“ kopieren`,
     },
   }[lang];
 
@@ -51,6 +53,7 @@
   let draft = null;        // {anchor} while a new comment is being written
   let active = null;       // id of the comment whose passage is lit up
   let selected = null;     // anchor of the current text selection
+  let kept = null;         // the spot that stays in place while the comments open and close
 
   // ---------- helpers ----------
   const h = (tag, props = {}, ...kids) => {
@@ -156,6 +159,74 @@
     try { return document.querySelector(a.element); } catch { return null; }
   };
 
+  // ---------- keep the place: the text being read stays put when the page gets narrower ----------
+  const WIDE = 860; // from here on the comments go beside the page, below that they come up from the bottom
+  const beside = () => innerWidth >= WIDE;
+  const rectOf = (spot) => (spot.nodeType ? spot.getBoundingClientRect() : spot.getClientRects()[0]);
+  const inView = (spot) => { const r = spot && rectOf(spot); return !!r && r.bottom > 0 && r.top < innerHeight; };
+  const letter = (node, i) => { const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + 1); return r; };
+  const floats = (el) => { for (; el; el = el.parentElement) if (/fixed|sticky/.test(getComputedStyle(el).position)) return true; return false; };
+  // One letter stands for a passage: lines break elsewhere afterwards, a letter is still the same letter.
+  const letterOf = (spot) => {
+    if (!spot || spot.nodeType) return inView(spot) ? spot : null;
+    return [letter(spot.startContainer, spot.startOffset), letter(spot.endContainer, spot.endOffset - 1)].find(inView) || null;
+  };
+  const reading = () => { // no passage given: the text about a third down the window
+    const wide = innerWidth - (panel && beside() ? 360 : 0);
+    let block = null;
+    for (const y of [0.3, 0.2, 0.4, 0.12, 0.5, 0.6]) for (const x of [0.5, 0.3, 0.7, 0.15]) {
+      const px = wide * x, py = innerHeight * y, p = document.caretPositionFromPoint?.(px, py), c = p ? null : document.caretRangeFromPoint?.(px, py);
+      const node = p?.offsetNode || c?.startContainer, at = p?.offset ?? c?.startOffset;
+      if (node?.nodeType === 3 && document.body.contains(node) && !floats(node.parentElement)) {
+        const next = node.data.slice(at).search(/\S/), i = next >= 0 ? at + next : node.data.search(/\S\s*$/);
+        const spot = i >= 0 && letter(node, i), r = spot && rectOf(spot);
+        if (r && Math.abs(r.top - py) < 80) return spot;
+      }
+      const el = document.elementFromPoint(px, py);
+      if (!block && el && el !== document.body && document.body.contains(el) && !floats(el) && el.offsetHeight < innerHeight) block = el;
+    }
+    return block;
+  };
+  // The window scrolls first; pages with their own scrolling area need that one moved.
+  const moveBy = (spot, d) => {
+    const areas = [document.scrollingElement];
+    for (let el = spot.nodeType ? spot : spot.startContainer.parentElement; el && el !== document.body; el = el.parentElement)
+      if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY)) areas.splice(1, 0, el);
+    for (const el of areas) {
+      if (Math.abs(d) < 1) return;
+      const from = el.scrollTop; el.scrollTo({ top: from + d, behavior: "instant" }); d -= el.scrollTop - from;
+    }
+  };
+  let settling = 0;
+  const hold = (passage, change) => {
+    const spot = letterOf(passage) || letterOf(kept) || reading(), before = spot && rectOf(spot).top;
+    const tall = passage && spot && inView(passage) ? passage.getBoundingClientRect().bottom - before : 0;
+    change(); kept = spot;
+    if (!spot) return;
+    const fix = () => {
+      const r = rectOf(spot); if (!r) return;
+      // Where the comments cover the lower part, the passage moves up just as far as it has to.
+      const cover = !beside() && root.querySelector(".panel")?.getBoundingClientRect().top, free = cover ? cover - 20 : innerHeight;
+      moveBy(spot, r.top - Math.max(12, Math.min(before, free - Math.max(r.height, Math.min(tall, free - 24)))));
+    };
+    // Charts and the phone keyboard settle a moment later. Whoever scrolls in the meantime wins.
+    const run = ++settling, again = () => { if (run === settling) fix(); };
+    fix(); requestAnimationFrame(() => { again(); requestAnimationFrame(again); }); setTimeout(again, 150); setTimeout(again, 450);
+  };
+  for (const e of ["wheel", "touchmove"]) addEventListener(e, () => { settling++; }, { passive: true });
+
+  // ---------- links to sections ----------
+  // Headings get their ids when the page is published. The first heading of <section id> is reached by that id.
+  const HEADS = "h1,h2,h3,h4,h5,h6";
+  const sectionId = (el) => {
+    if (el.id) return el.id;
+    const box = el.parentElement?.closest("[id]");
+    return box && box !== document.body && box.querySelector(HEADS) === el ? box.id : "";
+  };
+  const sectionUrl = (el) => `${pageUrl}#${encodeURIComponent(sectionId(el))}`;
+  const nameOf = (el) => el.textContent.replace(/\s+/g, " ").trim();
+  const sectionHere = () => [...document.body.querySelectorAll(HEADS)].filter((el) => el.offsetParent && nameOf(el) && sectionId(el) && el.getBoundingClientRect().top < innerHeight * 0.4).at(-1);
+
   // ---------- shell ----------
   const host = h("div", { id: "share-ui" });
   host.style.cssText = "all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647";
@@ -165,7 +236,7 @@
 @media (prefers-color-scheme:dark){:host{--bg:#262624;--fg:#f3f1ea;--mut:#a9a69c;--line:#3d3c38;--soft:#30302d;--acc:#f3f1ea;--onacc:#1c1b19;--bad:#ff9d94;--sh:0 1px 2px #0006,0 8px 28px #0008}}
 @media print{:host{display:none}}
 *{box-sizing:border-box}
-.bar,.pop,.panel,.sel,.tip{position:fixed;font:14px/1.45 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);border:1px solid var(--line);box-shadow:var(--sh)}
+.bar,.pop,.panel,.sel,.sec,.tip{position:fixed;font:14px/1.45 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);border:1px solid var(--line);box-shadow:var(--sh)}
 button,textarea,input{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;gap:7px;min-height:34px}
 button:hover{background:var(--soft)} button:disabled{opacity:.45;cursor:default}
@@ -182,7 +253,7 @@ h2{font-size:15px;font-weight:600;margin:0}
 .opt b{display:block;font-weight:550}.opt small,.mut{color:var(--mut);font-size:13px}
 .opt svg{margin-top:2px}.opt .tick{margin-left:auto;visibility:hidden}.opt[aria-checked=true] .tick{visibility:visible}
 .opts{margin:10px -6px 12px}.row{display:flex;gap:8px;align-items:center}.row .grow{flex:1}
-.panel{top:0;right:0;bottom:0;width:360px;border-width:0 0 0 1px;display:flex;flex-direction:column}
+.panel{top:0;right:0;bottom:0;width:360px;z-index:1;border-width:0 0 0 1px;display:flex;flex-direction:column}
 .head{display:flex;align-items:center;gap:4px;padding:12px 10px 10px 16px;border-bottom:1px solid var(--line)}.head h2{flex:1}
 .list{overflow:auto;flex:1;padding:12px;display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain}
 .foot{padding:10px 12px;border-top:1px solid var(--line);display:flex;gap:8px}.foot button{flex:1;justify-content:center;border:1px solid var(--line)}
@@ -195,14 +266,16 @@ h2{font-size:15px;font-weight:600;margin:0}
 textarea,input{width:100%;border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:9px 10px;resize:vertical;font-size:16px}
 @media (min-width:700px){textarea,input{font-size:14px}}
 textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;gap:8px}.err{color:var(--bad);font-size:13px}.err:empty{display:none}
-.sel{border-radius:10px;padding:3px}.tip{left:50%;top:16px;transform:translateX(-50%);border-radius:12px;padding:6px 6px 6px 14px;display:flex;align-items:center;gap:8px}
+.sel{border-radius:10px;padding:3px}.sec{padding:0;border-radius:9px;transition:opacity .12s}.sec button{padding:5px 8px;min-height:30px;color:var(--mut)}.sec button:hover{color:var(--fg)}
+.here{width:100%;justify-content:center;border:1px solid var(--line);margin-top:8px}.here span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tip{left:50%;top:16px;transform:translateX(-50%);border-radius:12px;padding:6px 6px 6px 14px;display:flex;align-items:center;gap:8px}
 .box{position:fixed;pointer-events:none;border:2px solid var(--mark);border-radius:6px;background:#e0a80018}
 .empty{text-align:center;color:var(--mut);padding:36px 20px}
-@media (max-width:699px){.panel{top:auto;left:0;width:auto;height:62vh;height:62dvh;border-width:1px 0 0;border-radius:16px 16px 0 0}
+@media (max-width:859px){.panel{top:auto;left:0;bottom:var(--keys,0px);width:auto;height:calc(var(--seen,100dvh)*.62);border-width:1px 0 0;border-radius:16px 16px 0 0}}
+@media (max-width:699px){
 .bar{top:auto;bottom:calc(12px + env(safe-area-inset-bottom))}.pop{top:auto;bottom:calc(64px + env(safe-area-inset-bottom))}button{min-height:40px}.tip{width:calc(100vw - 24px);justify-content:space-between}}
 ` }));
-  const layer = h("div"), boxes = h("div"), selBtn = h("div");
-  root.append(boxes, layer, selBtn);
+  const layer = h("div"), boxes = h("div"), selBtn = h("div"), secBtn = h("div");
+  root.append(boxes, secBtn, layer, selBtn);
   document.documentElement.append(host);
   const marks = h("style", { textContent: "::highlight(share-all){background:#f5c84266}::highlight(share-active){background:#f5b800;color:#1c1b19}" });
   document.head.append(marks);
@@ -218,24 +291,27 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   };
   const busy = () => [...root.querySelectorAll("textarea")].some((t) => t.value.trim());
   const refresh = async () => { if (await load()) busy() ? paint() : render(); };
-  const openPanel = (on) => {
-    panel = on; dialog = false; if (!on) { draft = null; active = null; }
-    // On wide screens the page moves aside, so the comments don't cover it.
-    document.documentElement.style.marginRight = on && innerWidth >= 1100 ? "360px" : "";
-    render();
+  // The page moves aside for the comments; where they come up from below it gets room to scroll its end above them.
+  const makeRoom = () => {
+    const s = document.documentElement.style;
+    s.marginRight = panel && beside() ? "360px" : ""; s.paddingBottom = panel && !beside() ? "62vh" : "";
   };
+  const openPanel = (on, passage) => hold(passage, () => {
+    panel = on; dialog = false; if (!on) { draft = null; active = null; }
+    makeRoom(); render();
+  });
   const compose = (anchor) => {
     draft = { anchor }; selected = null; picking = false; active = null; getSelection()?.removeAllRanges();
-    openPanel(true); selBtn.replaceChildren();
-    root.querySelector("#new textarea")?.focus();
+    openPanel(true, anchor && locate(anchor, readText())); selBtn.replaceChildren();
+    root.querySelector("#new textarea")?.focus({ preventScroll: true });
   };
   const jump = (c) => {
-    active = c.id; const spot = locate(c.anchor, readText());
+    active = c.id; settling++; const spot = locate(c.anchor, readText());
     if (spot) {
       const el = spot.nodeType ? spot : spot.startContainer.parentElement;
       for (let d = el.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
       const top = (spot.nodeType ? el : spot).getBoundingClientRect().top;
-      window.scrollTo({ top: scrollY + top - innerHeight * (innerWidth < 700 ? 0.15 : 0.3), behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
+      window.scrollTo({ top: scrollY + top - innerHeight * (beside() ? 0.3 : 0.12), behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
     }
     root.querySelectorAll(".card").forEach((x) => x.classList.toggle("act", x.dataset.id === String(c.id)));
     paint();
@@ -295,7 +371,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     const t = readText(), all = threads(), open = all.filter((c) => !c.resolved), done = all.filter((c) => c.resolved);
     return h("aside", { class: "panel", "aria-label": TEXT.comments },
       h("div", { class: "head" }, h("h2", {}, TEXT.comments),
-        icon("pin", TEXT.pick, () => { picking = true; dialog = false; if (innerWidth < 700) panel = false; render(); }),
+        icon("pin", TEXT.pick, () => { picking = true; dialog = false; if (!beside()) { panel = false; makeRoom(); } render(); }),
         icon("close", `${TEXT.close} (${KEY.esc})`, () => openPanel(false))),
       h("div", { class: "list" },
         draft ? h("div", { class: "card act", id: "new" }, quoteOf(draft.anchor, () => {}), form({ placeholder: TEXT.write, button: TEXT.comment,
@@ -315,17 +391,19 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     ["feedback", "chat", TEXT.feedback, TEXT.feedbackHint],
   ];
   const drawDialog = () => {
-    const err = h("div", { class: "err", role: "alert" });
+    const err = h("div", { class: "err", role: "alert" }), here = sectionHere();
     return h("div", { class: "pop", role: "dialog", "aria-label": TEXT.share }, h("h2", {}, TEXT.shareTitle),
       h("div", { class: "opts", role: "radiogroup", "aria-label": TEXT.who }, OPTIONS.map(([key, ic, name, hint]) =>
         h("button", { type: "button", class: "opt", role: "radio", "aria-checked": String(data.access === key), onclick: async () => {
           try { await call("PUT", "access", { access: key }); data.access = key; render(); } catch (x) { err.textContent = x.message; }
         } }, svg(ICON[ic]), h("span", {}, h("b", {}, name), h("small", {}, hint)), h("span", { class: "tick" }, svg(ICON.check))))),
-      err, h("button", { type: "button", class: "main", style: "width:100%;justify-content:center", onclick: (e) => copy(e.currentTarget, pageUrl, TEXT.linkCopied) }, svg(ICON.link), h("span", {}, TEXT.copyLink)));
+      err, h("button", { type: "button", class: "main", style: "width:100%;justify-content:center", onclick: (e) => copy(e.currentTarget, pageUrl, TEXT.linkCopied) }, svg(ICON.link), h("span", {}, TEXT.copyLink)),
+      here && h("button", { type: "button", class: "here", onclick: (e) => copy(e.currentTarget, sectionUrl(here), TEXT.linkCopied) }, h("span", {}, TEXT.here(nameOf(here)))));
   };
   const render = () => {
     if (!data) return;
     const n = threads().filter((c) => !c.resolved).length, scroll = root.querySelector(".list")?.scrollTop;
+    if (dialog) hideSection();
     layer.replaceChildren(...[
       !panel && !picking && h("div", { class: "bar" },
         version !== data.version && h("button", { type: "button", onclick: () => location.reload() }, TEXT.reload),
@@ -384,14 +462,43 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     const t = readText();
     const c = threads().find((x) => { if (x.resolved || !x.anchor?.quote) return false; const r = locate(x.anchor, t);
       return r && [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom); });
-    if (c) { active = c.id; if (!panel) openPanel(true); else if (!busy()) render(); root.querySelector(".card.act")?.scrollIntoView({ block: "nearest" }); }
+    if (c) { active = c.id; if (!panel) openPanel(true, locate(c.anchor, t)); else if (!busy()) render(); root.querySelector(".card.act")?.scrollIntoView({ block: "nearest" }); }
   }, true);
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !(dialog || picking || panel)) return;
     if (picking) { picking = false; render(); } else if (dialog) { dialog = false; render(); } else if (!busy()) openPanel(false);
   });
-  addEventListener("scroll", () => { selBtn.replaceChildren(); if (boxes.childElementCount && !picking) paint(); }, { passive: true });
-  addEventListener("resize", () => { if (panel) document.documentElement.style.marginRight = innerWidth >= 1100 ? "360px" : ""; paint(); });
+  // A heading shows a small button that copies the link to its section: on hover, on phones by tapping the heading.
+  let secFor = null;
+  const hideSection = () => { secFor = null; secBtn.replaceChildren(); };
+  document.addEventListener("pointerover", (e) => {
+    if (inUi(e)) return;
+    const el = !picking && data && e.target.closest?.(HEADS);
+    if (!el || !sectionId(el) || !nameOf(el)) { if (secFor && !nearSection(e)) hideSection(); return; }
+    if (el === secFor) return;
+    secFor = el;
+    const text = document.createRange(); text.selectNodeContents(el);
+    const r = [...text.getClientRects()].filter((x) => x.width).at(-1) || el.getBoundingClientRect();
+    const b = h("div", { class: "sec" }, h("button", { type: "button", title: TEXT.section, "aria-label": TEXT.section, onclick: async (ev) => {
+      const btn = ev.currentTarget;
+      try { await navigator.clipboard.writeText(sectionUrl(el)); btn.replaceChildren(svg(ICON.check), TEXT.linkCopied); } catch { btn.replaceChildren(TEXT.noCopy); }
+      setTimeout(() => { if (secFor === el) hideSection(); }, 1500);
+    } }, svg(ICON.link)));
+    b.style.left = `${Math.max(8, Math.min(r.right + 6, innerWidth - (panel && beside() ? 360 : 0) - 44))}px`;
+    b.style.top = `${r.top + r.height / 2 - 16}px`;
+    secBtn.replaceChildren(b);
+  });
+  // The way from the heading to its button may lead over a gap.
+  const nearSection = (e) => { const b = secBtn.firstChild?.getBoundingClientRect(); return b && e.clientX > b.left - 24 && e.clientX < b.right + 24 && e.clientY > b.top - 12 && e.clientY < b.bottom + 12; };
+  document.addEventListener("pointermove", (e) => { if (secFor && !inUi(e) && !secFor.contains(e.target) && !nearSection(e)) hideSection(); });
+  addEventListener("scroll", () => { selBtn.replaceChildren(); hideSection(); if (boxes.childElementCount && !picking) paint(); }, { passive: true });
+  addEventListener("resize", () => { makeRoom(); paint(); });
+  // On phones the keyboard covers the lower part of the window; the comments move up with it.
+  const keyboard = () => {
+    const v = visualViewport, keys = Math.max(0, innerHeight - v.height - v.offsetTop);
+    host.style.setProperty("--keys", v.scale > 1.01 ? "0px" : `${keys}px`); host.style.setProperty("--seen", v.scale > 1.01 ? "100dvh" : `${v.height}px`);
+  };
+  if (window.visualViewport) { visualViewport.addEventListener("resize", keyboard); visualViewport.addEventListener("scroll", keyboard); }
 
   const tick = () => { if (!document.hidden) refresh().catch(() => {}); };
   document.addEventListener("visibilitychange", tick);

@@ -215,7 +215,7 @@ export default {
     const res = await env.ASSETS.fetch(req);
     if (!(res.headers.get("Content-Type") || "").includes("text/html"))
       return harden(res, owner ? NO_STORE : "no-cache");
-    // Readers without comment rights get the page exactly as it was published.
+    // Readers without comment rights get the published file, with no script added.
     const page = harden(res, NO_STORE);
     page.headers.delete("ETag");
     if (res.status !== 200 || req.headers.has("X-Share-Raw") || (!owner && access !== "feedback")) return page;

@@ -8,9 +8,23 @@ import importlib.machinery,importlib.util,pathlib
 l=importlib.machinery.SourceFileLoader("share","share");m=importlib.util.module_from_spec(importlib.util.spec_from_loader("share",l));l.exec_module(m)
 T=pathlib.Path(sys.argv[1])
 for s in("priv-a","link-b","ghost-c","feed-d"):
-    d=m.SITE/s;d.mkdir(parents=True);(d/"index.html").write_text(f"<title>{s}</title>geheim-{s}");(d/"x.svg").write_text("<svg/>")
+    d=m.SITE/s;d.mkdir(parents=True);(d/"index.html").write_text(f"<title>{s}</title>geheim-{s}<h2>Teil eins</h2>");(d/"x.svg").write_text("<svg/>")
 m.CONFIG["name"]="Alex";m.CONFIG["lang"]="de"
 m.build({"priv-a":{"updated":"1"},"link-b":{"updated":"1"},"feed-d":{"updated":"1"}})
+# every heading gets a link, and keeps it in the next version
+def ids(old,new):
+    a,b=T/"old.html",T/"new.html";a.write_bytes(old.encode());b.write_bytes(new.encode());a.write_bytes(m.with_anchors(a,T/"none"));out=m.with_anchors(b,a).decode()
+    import re;assert re.sub(r'(<h[1-6]) id="[^"]*"(?= data-n|>)',r"\1",out)==new or " id=" in new,out
+    return [h["anchor"] for h in m.sections(out)]
+A="<h1>Größe &amp; Maß</h1><h2>Plan A</h2><h3>Fazit</h3>"
+assert ids(A,A)==["groesse-mass","plan-a","fazit"],ids(A,A)
+assert ids(A,"<h2>Neu</h2><h3>Fazit</h3>"+A)==["neu","neu-fazit","groesse-mass","plan-a","fazit"]
+assert ids(A,A.replace("Plan A","Plan B"))==["groesse-mass","plan-b","fazit"]
+assert ids("","<h2>Fazit</h2>\r\n<h2>Fazit</h2><h2>概要</h2><h2>🔥</h2><h2> </h2>")==["fazit","fazit-2","概要","section"]
+assert ids("",'<section id="p"><div><h2>Preise</h2><h2>Mehr</h2></div></section><div id="app"><H2 class=x>App<br>Teil</H2></div><h2 id="own">X</h2>')==["p","mehr","app-teil","own"]
+P='<script>s="<h2>no</h2>"</script><!-- <h2>no</h2> --><style>a{}</style><template><h2>no</h2></template><p id="ja">x<h2 data-n>Ja</h2>'
+assert ids("",P)==["ja-2"]
+(T/"l1.html").write_bytes("<h2>Käse</h2>".encode("latin-1"));assert m.with_anchors(T/"l1.html",T/"none").endswith(">Käse</h2>".encode("latin-1"))
 # collecting and refusing
 w=T/"w";w.mkdir();(w/"b.png").write_bytes(b"1");(w/"c.png").write_bytes(b"1");(T/"outside.png").write_bytes(b"1")
 (w/"p.html").write_text('<title>Größe & Maß</title><img src="b.png"><img src=c.png><img src="../outside.png"><script>a.href=url</script><a href="https://x.de">x</a><img src="data:x">')
@@ -20,7 +34,7 @@ s=m.new_slug(m.title_of(files,w/"p.html"));assert s.startswith("groesse-mass-") 
 try:m.check(m.collect(w/"k.html")[0]);raise AssertionError("secret passed")
 except SystemExit:pass
 P
-[ $? = 0 ] && echo "ok   collect, slug, secret check" || fail=1
+[ $? = 0 ] && echo "ok   section links, collect, slug, secret check" || fail=1
 # A text that refers to the table it is part of breaks the whole interface.
 if sed -n '/const TEXT = /,/}\[lang\]/p' ui.js | tail -n +2 | grep -q 'TEXT\.' || ! node --check ui.js; then echo "FAIL ui.js texts"; fail=1; else echo "ok   ui.js texts"; fi
 KEY=$(cat "$SHARE_CONF/owner-key")
@@ -46,7 +60,8 @@ for p in 'link-b/..%2fpriv-a/' 'link-b/%2e%2e/priv-a/' 'link-b/../priv-a/' '/pri
  got=$(curl -s --path-as-is -L -w '%{http_code}' "$B/$p"); if grep -q geheim-priv <<<"$got"; then echo "FAIL traversal $p"; fail=1; else echo "ok   traversal $p (${got: -3})"; fi; done
 has(){ if grep -q "$2" <<<"$3"; then echo "ok   $1"; else echo "FAIL $1: $3"; fail=1; fi; }
 hasnt(){ if grep -q "$2" <<<"$3"; then echo "FAIL $1: $3"; fail=1; else echo "ok   $1"; fi; }
-hasnt "reader gets the page untouched" _ui.js "$(curl -s $B/link-b/)"
+hasnt "reader gets no script" "<script" "$(curl -s $B/link-b/)"
+has "reader gets section links" '<h2 id="teil-eins">Teil eins' "$(curl -s $B/link-b/)"
 has "feedback guest gets the buttons" _ui.js "$(curl -s $B/feed-d/)"
 has "owner gets the buttons" _ui.js "$(curl -s -H "$C" $B/priv-a/)"
 hasnt "raw has no buttons" _ui.js "$(curl -s -H "$C" -H 'X-Share-Raw: 1' $B/priv-a/)"
