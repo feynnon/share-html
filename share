@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """share: put a local HTML page online, private by default. See README.md."""
 import argparse, base64, contextlib, getpass, hashlib, html, http.client, json, os, pwd, re, secrets, shutil
-import subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request, webbrowser
+import socket, subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request, webbrowser
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -279,8 +279,12 @@ def stage():
             (fresh / rel).write_bytes(with_anchors(f, LIVE / rel))
         else:
             shutil.copyfile(f, fresh / rel)
-    shutil.rmtree(LIVE, ignore_errors=True)
+    old = BUILD / "site.old"
+    shutil.rmtree(old, ignore_errors=True)
+    if LIVE.exists():
+        LIVE.rename(old)
     fresh.rename(LIVE)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 # ---------- Cloudflare ----------
@@ -420,46 +424,78 @@ def deploy(pages):
     return home()
 
 
+AWAY, LOST = 0, -1  # no answer from our Worker: this server doesn't know the address (yet); or the line broke
+
+
+def visit(url, method="GET", body=None, **headers):
+    """One request to our own Worker: (status, content). It marks every answer; others on the way don't."""
+    req = urllib.request.Request(url, method=method, data=body, headers={"User-Agent": "share-html/1", **headers})
+    try:
+        try:
+            r = urllib.request.urlopen(req, timeout=30)
+        except urllib.error.HTTPError as e:
+            r = e
+        with r:
+            status, ours, said = r.status, "noindex" in r.headers.get("X-Robots-Tag", ""), r.read()
+    except (OSError, http.client.HTTPException) as e:
+        return LOST, str(getattr(e, "reason", e)).encode()
+    if ours:
+        return status, said
+    if b"error code: 1027" in said:
+        die("your pages had more visits today than Cloudflare's free plan allows. They are back at midnight UTC")
+    # 404 with "error code: 1042" is what Cloudflare says until a new address is known everywhere, up to two minutes.
+    return (AWAY if status == 404 else LOST), said[:200]
+
+
 def fetch(url, cookie=False):
-    headers = {"User-Agent": "share-html/1", "X-Share-Raw": "1"}  # raw: without the share and comment buttons
-    if cookie:
-        headers["Cookie"] = f"__Host-share={owner_key()}"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
-            return r.status, r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, b""
-    except urllib.error.URLError:
-        return 0, b""
+    raw = {"X-Share-Raw": "1"}  # without the share and comment buttons
+    return visit(url, **raw, **({"Cookie": f"__Host-share={owner_key()}"} if cookie else {}))
 
 
-def site(method, what, body=None, tries=20, fresh=False, **query):
-    """Calls our own Worker as the owner. fresh: the page was deployed just now, and for a
-    few seconds some of Cloudflare's servers still answer that they don't know it."""
+def wait(n, seconds=2):
+    if n == 5:
+        print("Waiting for Cloudflare to spread this to all its servers. This can take two minutes …", file=sys.stderr, flush=True)
+    time.sleep(seconds)
+
+
+def not_there():
+    die(f"Cloudflare doesn't know the address {home()} everywhere yet. New ones can take a few minutes.\n"
+        "Try again a little later. If it stays like this: share setup")
+
+
+def site(method, what, body=None, **query):
+    """Calls our own Worker as the owner."""
     url = f"{home()}/_api/{what}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
-    req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Authorization": f"Bearer {owner_key()}", "User-Agent": "share-html/1"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        if (e.code >= 500 or fresh and e.code == 403) and method != "POST" and tries:  # the store restarts after each deploy
-            time.sleep(2)
-            return site(method, what, body, tries - 1, fresh, **query)
-        die(f"{what} failed ({e.code}): {e.read().decode(errors='replace')[:300]}")
-    except urllib.error.URLError as e:
-        die(f"{what} failed: {e.reason}")
+    for n in range(60):
+        status, said = visit(url, method, None if body is None else json.dumps(body).encode(), Authorization=f"Bearer {owner_key()}")
+        if status == 200:
+            return json.loads(said)
+        # AWAY: nothing has run. 403: a server that has the version before the last publish. 5xx: the store restarts
+        # after each deploy. A comment is only sent again if it can't have arrived.
+        if not (status == AWAY or status == 403 and n < 20 or method != "POST" and (status >= 500 and n < 20 or status == LOST and n < 4)):
+            break
+        wait(n)
+    said = said.decode(errors="replace")[:300]
+    if status == AWAY:
+        not_there()
+    if status == LOST:
+        die(f"can't reach {home()} ({said})")
+    if status == 403:
+        die("your pages don't accept this computer's key. If you have deleted or changed it, publish any page")
+    die(f"{what} failed ({status}): {said}")
 
 
 def verify(url, access, content):
     """Online means: right content for the owner, right answer for strangers."""
     want = 401 if access == "private" else 200
-    for _ in range(20):
+    for n in range(60):
         stranger, owner = fetch(url)[0], fetch(url, cookie=True)
         if stranger == want and owner == (200, content):
             return
-        time.sleep(2)
-    die(f"uploaded, but the check failed: {url} gives strangers {stranger} (want {want}), owner {owner[0]}")
+        wait(n)
+    if AWAY in (stranger, owner[0]):
+        not_there()
+    die(f"the check failed: {url} gives strangers {stranger} (want {want}), owner {owner[0]}")
 
 
 # ---------- commands ----------
@@ -507,16 +543,20 @@ def cmd_publish(a):
         shutil.rmtree(backup, ignore_errors=True)
         write_atomic(PAGES, json.dumps(pages, indent=1, ensure_ascii=False))
         url = f"{base}/{slug}/{urllib.parse.quote(entry)}"
-        if flag:
-            site("PUT", "access", {"slug": slug, "access": flag}, fresh=True)
-        access = site("GET", "overview")["access"].get(slug, "private")
-        verify(url, access, (LIVE / slug / (entry or "index.html")).read_bytes())
+        try:
+            if flag:
+                site("PUT", "access", {"slug": slug, "access": flag})
+            access = site("GET", "overview")["access"].get(slug, "private")
+            verify(url, access, (LIVE / slug / (entry or "index.html")).read_bytes())
+            many = not entry and len(sections(read_page(LIVE / slug / "index.html"))) > 1  # the next one in line replaces LIVE
+        except SystemExit as e:
+            sys.exit(f"{e}\nThe page is uploaded, but not checked: {url}\nRun the same command again to finish")
     print(url)
     print(AUDIENCE[access])
     n = site("GET", "overview")["open"].get(slug, 0)
     if n:
         print(f"{n} open comment{'s' * (n > 1)}: share comments {url}")
-    if not entry and len(sections(read_page(LIVE / slug / "index.html"))) > 1:
+    if many:
         print(f"links to its sections: share sections {url}")
 
 
@@ -535,10 +575,10 @@ def cmd_rm(a):
         shutil.rmtree(STATE / "removed")
         write_atomic(PAGES, json.dumps(pages, indent=1, ensure_ascii=False))
         site("DELETE", "page", {"slug": slug})
-        for _ in range(20):
-            if fetch(f"{base}/{slug}/", cookie=True)[0] == 404:
+        for n in range(60):
+            if fetch(f"{base}/{slug}/", cookie=True)[0] == 404:  # said by our Worker
                 return print(f"offline: {slug}")
-            time.sleep(2)
+            wait(n)
         die(f"removed, but {base}/{slug}/ still answers")
 
 
@@ -686,10 +726,10 @@ def is_ours(acc, key):
 
 
 def subdomain(acc, key, want):
-    """The free address <name>.workers.dev. An account chooses it once, for all it ever puts online."""
+    """The free address <name>.workers.dev, and whether it is new. An account chooses it once, for all it ever puts online."""
     path = f"/accounts/{acc}/workers/subdomain"
     try:
-        return cloudflare(path, key=key)["subdomain"]
+        return cloudflare(path, key=key)["subdomain"], False
     except CloudflareError as e:
         if e.status != 404:
             raise
@@ -698,11 +738,28 @@ def subdomain(acc, key, want):
         name = want or ask(f"Your links: https://{CONFIG['worker']}.<name>.workers.dev  Name", f"{getpass.getuser()}-pages")
         name = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:63]
         try:
-            return cloudflare(path, "PUT", {"subdomain": name}, key)["subdomain"]
+            return cloudflare(path, "PUT", {"subdomain": name}, key)["subdomain"], True
         except CloudflareError as e:
             if want or not sys.stdin.isatty() or e.status not in (400, 409):
                 die(f"the address {name}.workers.dev doesn't work. {e}\nChoose another one with --subdomain <name>")
             print(f"{name} doesn't work, maybe somebody has it already. {e}")
+
+
+def wait_for_dns(host):
+    """Asks Cloudflare's own name server. Asking the usual way too early would make this computer
+    and its network remember for up to half an hour that the address doesn't exist."""
+    question = b"\x12\x34" + b"\0\0\0\1" + b"\0" * 6 + b"".join(bytes([len(p)]) + p.encode() for p in host.split(".")) + b"\0\0\1\0\1"
+    for n in range(90):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.settimeout(3)
+                s.sendto(question, ("clyde.ns.cloudflare.com", 53))
+                answer = s.recv(512)
+        except OSError:  # some networks don't allow this; then we just wait a little
+            return time.sleep(20)
+        if answer[3] & 15 != 3:  # 3: no such name
+            return
+        wait(n)
 
 
 def tell_agents(yes):
@@ -763,7 +820,7 @@ def cmd_setup(a):
             die(f"your Cloudflare account already has a Worker named {CONFIG['worker']}.\n"
                 "If it is yours for something else, choose another name: share setup --worker <name>\n"
                 "If it is share-html from another computer, take it over: share setup --reuse (the pages from there go offline)")
-        sub = subdomain(acc, key, a.subdomain)
+        sub, new = subdomain(acc, key, a.subdomain)
     except CloudflareError as e:
         die(str(e))
 
@@ -779,19 +836,21 @@ def cmd_setup(a):
         if first:
             (CONF / "account.json").unlink()
         raise
-    for n in range(90):  # a new workers.dev address needs a moment, now and then some minutes
-        if fetch(f"{base}/")[0] == 401:
+    if new and not base.startswith("http://"):
+        wait_for_dns(host)
+    good = 0
+    for n in range(150):  # one answer is not enough: other servers may not know the address yet
+        good = good + 1 if fetch(f"{base}/")[0] == 401 else 0
+        if good == 5:
             break
-        if n == 15:
-            print("Waiting for your new address to work everywhere. This can take a few minutes …", flush=True)
-        time.sleep(2)
+        wait(n, 1 if good else 2)
     else:
-        die(f"everything is set up, only the new address {base} doesn't answer yet.\nTry again in a few minutes: share login")
+        die(f"everything is set up, only the new address {base} doesn't answer everywhere yet.\nTry again in a few minutes: share setup")
     print(f"Ready: {base}")
 
     tell_agents(a.agents)
     if sys.stdin.isatty():
-        print("\nSigning in your browser, so that it can open your private pages:")
+        print("\nSigning in your browser, so that it can open your private pages (if it shows an error, reload it once):")
         cmd_login(argparse.Namespace(copy=False))
     else:
         print("\nSign your browser in, so that it can open your private pages: share login")

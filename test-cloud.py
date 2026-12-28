@@ -3,9 +3,9 @@
 
 A small stand-in for Cloudflare's API takes the uploads, checks them against the documented
 rules and runs the uploaded Worker in workerd, the program Cloudflare runs it in.
-SHARE_TEST_PORT + 10 and + 11 are used.
+SHARE_TEST_PORT + 10 to + 12 are used.
 """
-import base64, contextlib, email, http.server, json, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import base64, contextlib, email, http.client, http.server, json, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from pathlib import Path
 
@@ -16,8 +16,9 @@ HERE = Path(__file__).resolve().parent
 PORT = int(os.environ.get("SHARE_TEST_PORT", 8797)) + 10
 WRANGLER = HERE / "node_modules/.bin/wrangler"
 # Runs ./share, or the one given in SHARE_BIN, without waiting long between tries.
-RUN = """import importlib.machinery as m, importlib.util as u, sys, time
-sys.dont_write_bytecode = True; nap = time.sleep; time.sleep = lambda s: nap(min(s, .3)); p = sys.argv[1]
+RUN = """import os, importlib.machinery as m, importlib.util as u, sys, time
+sys.dont_write_bytecode = True; nap = time.sleep; p = sys.argv[1]
+if os.environ["CLOUDFLARE_API_BASE_URL"].startswith("http://"): time.sleep = lambda s: nap(min(s, .1))
 l = m.SourceFileLoader("share", p); x = u.module_from_spec(u.spec_from_loader("share", l)); l.exec_module(x)
 sys.argv = ["share", *sys.argv[2:]]; x.main()"""
 bad = 0
@@ -77,8 +78,49 @@ class Fake:
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        class Edge(http.server.BaseHTTPRequestHandler):
+            """Cloudflare's servers in front of the Worker. fake.edge says what the next ones answer."""
+
+            def log_message(self, *a):
+                pass
+
+            def handle_any(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                mood = "robots" if self.path == "/robots.txt" else fake.edge.pop(0) if fake.edge else "ok"
+                fake.visits.append((mood, self.command, self.path))
+                if mood == "dead":
+                    self.close_connection = True
+                    return self.connection.close()
+                if mood in ("ok", "robots"):
+                    line = http.client.HTTPConnection("127.0.0.1", PORT + 2, timeout=30)
+                    try:
+                        line.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
+                        for k, v in self.headers.items():
+                            line.putheader(k, v)
+                        line.endheaders(body or None)
+                        r = line.getresponse()
+                        status, heads, out = r.status, r.getheaders(), r.read()
+                    except OSError:
+                        status, heads, out = 502, [], b"error code: 502"
+                elif mood == "old":  # a server that still has the version before
+                    status, heads, out = (403 if "/_api/" in self.path else 401), [("X-Robots-Tag", "noindex")], b'{"error":"no"}'
+                else:
+                    status, heads, out = (429 if mood == 1027 else 404), [], f"error code: {mood}".encode()
+                self.send_response(status)
+                for k, v in heads:
+                    if k.lower() not in ("content-length", "transfer-encoding", "connection", "date", "server"):
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(out)
+
+            do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+        self.edge, self.visits = [], []
+        self.servers = [http.server.ThreadingHTTPServer(("127.0.0.1", p), h) for p, h in ((PORT, Handler), (PORT + 1, Edge))]
+        for s in self.servers:
+            threading.Thread(target=s.serve_forever, daemon=True).start()
 
     def answer(self, method, path, body, headers):
         ctype = headers.get("Content-Type", "")
@@ -184,12 +226,12 @@ class Fake:
             (live / "files" / p[1:]).write_bytes(content)
         test_dev.write(live, w["name"], {n: c for n, (_, c) in w["modules"].items()}, w["meta"], "files")
         self.process = subprocess.Popen(
-            [str(WRANGLER), "dev", "--local", "--port", str(PORT + 1), "--config", str(live / "wrangler.json"), "--persist-to", str(self.folder / "state")],
+            [str(WRANGLER), "dev", "--local", "--port", str(PORT + 2), "--config", str(live / "wrangler.json"), "--persist-to", str(self.folder / "state")],
             stdout=open(self.folder / "log", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
             env={**os.environ, "WRANGLER_SEND_METRICS": "false", "CI": "1"})
         for _ in range(120):
             with contextlib.suppress(OSError):
-                urllib.request.urlopen(f"http://localhost:{PORT + 1}/robots.txt", timeout=2)
+                urllib.request.urlopen(f"http://localhost:{PORT + 2}/robots.txt", timeout=2)
                 return
             time.sleep(.25)
         raise AssertionError("workerd did not start: " + (self.folder / "log").read_text()[-1500:])
@@ -201,7 +243,7 @@ class Fake:
             self.process.wait()
             for _ in range(40):  # until the port is free again
                 try:
-                    urllib.request.urlopen(f"http://localhost:{PORT + 1}/robots.txt", timeout=1)
+                    urllib.request.urlopen(f"http://localhost:{PORT + 2}/robots.txt", timeout=1)
                 except OSError:
                     break
                 time.sleep(.1)
@@ -296,7 +338,7 @@ def main():
         scenario(tmp, fake)
     finally:
         fake.stop()
-        fake.server.shutdown()
+        [s.shutdown() for s in fake.servers]
         shutil.rmtree(tmp, ignore_errors=True)
     print("ALL OK" if not bad else f"{bad} FAILED")
     sys.exit(bool(bad))
@@ -315,9 +357,12 @@ def scenario(tmp, fake):
     (me.dir / "wrong").write_text("nonsense")
     code, out = me.share("setup", "--token-file", me.dir / "wrong")
     ok("wrong token: one plain sentence", code and "doesn't work" in out and "{" not in out.split("share: ")[-1], out)
+    fake.edge = [1042] * 12 + ["ok", 1042, "ok", "ok", "dead", "ok", "ok", "ok", "ok", 1042]
     code, left = me.typed(["setup"], [("Press Enter", ""), ("Paste the token and", "nonsense"), ("once more", "good-token"), ("Your name", "Eva"),
                                       ("Name \\[", "taken"), ("doesn't work, maybe(?s:.*)Name \\[", "Eva's Pages!"), ("Add them", "")])
     ok("setup at a terminal, with a wrong token and a taken name", code == 0 and not left and fake.sub == "eva-s-pages", f"{code} {left} {fake.sub} {me.heard}")
+    ok("Ready only when a new address answers every time", "Waiting for Cloudflare" in me.heard and not fake.edge
+       and [m for m, *_ in fake.visits if m != "robots"][-5:] == ["ok"] * 5, fake.visits)
     ok("setup asked before it told the agent", "`share " in (me.dir / ".claude/CLAUDE.md").read_text() and str(me.dir / ".claude/CLAUDE.md") in me.heard, me.heard)
     ok("setup never shows the token", "good-token" not in me.heard, me.heard)
     ok("only you can read the token", (me.dir / "conf/cloudflare-token").stat().st_mode & 0o77 == 0)
@@ -325,18 +370,39 @@ def scenario(tmp, fake):
     key = (me.dir / "conf/owner-key").read_text()
 
     # ---------- a page's life ----------
+    mixed = [1042, "old", "ok", 1042, 1042, "ok", "old", "ok", 1042, "dead", 1042] * 3
+    fake.edge = [*mixed]
     code, out = me.share(page)
-    url = out.split()[0] if out else ""
-    ok("first page", code == 0 and url.startswith("http") and "private" in out, out)
+    url = next((w for w in out.split() if w.startswith("http")), "")
+    ok("first page, while half of the servers don't know the address yet", code == 0 and url and "private" in out, out)
+    fake.edge = []
     ok("strangers don't get it, the owner does", get(url)[0] == 401 and "first" in get(url, key)[1])
+    fake.edge = [1042, "old", 1042]
     code, out = me.share("access", url, "feedback")
+    fake.edge = []
     ok("shared for comments", code == 0 and get(url)[0] == 200, out)
     guest_says(url, "too short")
     page.write_text(page.read_text().replace("first", "second"))
     code, out = me.share(page)
     ok("new version, same link", code == 0 and out.split()[0] == url and "second" in get(url)[1] and "1 open comment" in out, out)
     ok("access and comment survive it", "too short" in me.share("comments", url)[1] and "feedback" in me.share("ls")[1])
-    ok("comment answered", me.share("reply", url, "1", "Longer now.", "--done")[0] == 0 and "0 open" in me.share("comments", url)[1])
+    fake.edge = [1042, "ok", 1042, "old", "ok", 1042, "ok", 1042]
+    code, out = me.share("reply", url, "1", "Longer now.", "--done")
+    left, fake.edge = fake.edge[:], []
+    ok("comment answered once, however often the address was unknown", code == 0 and left == [1042] and "0 open" in me.share("comments", url)[1]
+       and me.share("comments", url, "--all")[1].count("Longer now.") == 1, f"{left} {out}")
+    fake.edge = [1042] * 500
+    for command in (["ls"], [page]):
+        code, out = me.share(*command)
+        ok(f"address never known, {command[0] if command == ['ls'] else 'publish'}: a sentence, no code", code and "doesn't know the address" in out
+           and "1042" not in out and "Traceback" not in out and (command == ["ls"] or url in out), out)
+    fake.edge = [1027] * 9
+    code, out = me.share("ls")
+    ok("too many visits today: says so, and at once", code and "midnight" in out and len(fake.edge) == 8, out)
+    fake.edge = []
+    visits = len(fake.visits)
+    code, out = me.share("comments", url.replace("/report-", "/nothing-"))
+    ok("a page that doesn't exist is an error at once", code and "no page" in out and len(fake.visits) == visits, out)
 
     # ---------- a second setup ----------
     code, out = me.share("setup")
@@ -351,8 +417,14 @@ def scenario(tmp, fake):
 
     more(tmp, fake, me, page, url, key)
 
+    visits = len(fake.visits)
+    r = subprocess.run([*me.cmd[:2], RUN.replace("x.main()", 'x.site("PATCH", "comments/999", {"resolved": True})'), *me.cmd[3:]],
+                       env=me.env, capture_output=True, text=True)
+    ok("a 404 from the Worker itself is an error at once", "failed (404)" in r.stderr and len(fake.visits) == visits + 1, r.stderr)
+    fake.edge, visits = ["ok", 1042, 1042, "dead"], len(fake.visits)
     code, out = me.share("rm", url)
-    ok("offline", code == 0 and get(url, key)[0] == 404, out)
+    ok("offline, said by the Worker and not by a server that doesn't know it", code == 0 and get(url, key)[0] == 404
+       and [m for m, *_ in fake.visits[visits:] if m != "robots"][:5] == ["ok", 1042, 1042, "dead", "ok"], f"{fake.visits[visits:]} {out}")
 
     # ---------- the test for a real account, on this one ----------
     real = [sys.executable, str(HERE / "test-real.py"), "--token-file", str(other.dir / "t")]
@@ -362,8 +434,12 @@ def scenario(tmp, fake):
     fake.stop()
     fake.worker = None
     shutil.rmtree(tmp / "state", ignore_errors=True)
+    fake.edge = [1042] * 10 + ["ok", 1042, "old"] * 12
     r = subprocess.run(real, env=me.env, capture_output=True, text=True)
-    ok("test-real.py works", r.returncode == 0 and not fake.worker, r.stdout + r.stderr)
+    ok("test-real.py works, and measures", r.returncode == 0 and not fake.worker and "404 1042" in r.stdout, r.stdout + r.stderr)
+    fake.edge, fake.trouble = [], [{"at": "PUT .*/scripts/share-test$", "status": 500, "times": 99}]
+    r = subprocess.run(real, env=me.env, capture_output=True, text=True)
+    ok("test-real.py shows the first failure of each way only, and cleans up", r.returncode and r.stdout.count("FAIL ") == 2 and not fake.worker, r.stdout + r.stderr)
 
 
 def more(tmp, fake, me, page, url, key):
@@ -407,10 +483,13 @@ def more(tmp, fake, me, page, url, key):
     both, said = [me.dir / "left.html", me.dir / "right.html"], {}
     for p in both:
         p.write_text(f"<title>{p.stem}</title>{p.stem} side")
-    jobs = [threading.Thread(target=lambda p=p: said.update({p.stem: me.share(p)})) for p in both]
-    [j.start() for j in jobs]
-    [j.join() for j in jobs]
-    ok("two at once: both online, nothing lost", all(c == 0 and f"{s} side" in get(o.split()[0], key)[1] for s, (c, o) in said.items())
+    for _ in range(3):
+        jobs = [threading.Thread(target=lambda p=p: said.update({p.stem: me.share(p)})) for p in both]
+        [j.start() for j in jobs]
+        [j.join() for j in jobs]
+        if any(c for c, _ in said.values()):
+            break
+    ok("two at once, three times: both online, nothing lost", all(c == 0 and f"{s} side" in get(o.split()[0], key)[1] for s, (c, o) in said.items())
        and "third" in get(url)[1] and len(json.loads((me.dir / "state/pages.json").read_text())) == 3, said)
 
     # ---------- the same result as with Wrangler ----------

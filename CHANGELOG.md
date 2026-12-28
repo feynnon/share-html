@@ -4,7 +4,7 @@
 
 - **Homebrew:** `brew install feynnon/tap/share-html`. Node and Wrangler are no longer needed: `share` talks to Cloudflare itself. That is 0.1 MB instead of 240 MB, and all it needs is the Python that comes with Homebrew.
 - **`share setup`** explains each step, asks again after a typo, tells you what the name in your links means, and asks once for all your agents. If it stopped halfway, run it again and it goes on. Errors from Cloudflare are one sentence.
-- **If publishing fails** at any point, the version before stays online completely. Busy servers and short dropouts are tried again by themselves.
+- **If publishing fails** at any point, the version before stays online completely. Busy servers and short dropouts are tried again by themselves, and `share` waits until a new address works on all of Cloudflare's servers.
 - **Links to sections:** every heading has its own link. `share sections <page>` lists them.
 - **Comments** open right at the passage and don't move the text. Enter sends, Shift+Enter makes a new line. The Comment button comes back at the selected text after scrolling.
 - **New versions** load by themselves in open pages, at the same place.
