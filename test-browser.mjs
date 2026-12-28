@@ -37,8 +37,12 @@ const where = (page, id) => page.evaluate((id) => {
   const t = document.getElementById(id).firstChild, r = document.createRange(); r.setStart(t, 120); r.setEnd(t, 160);
   const p = document.getElementById("share-ui")?.shadowRoot.querySelector(".panel")?.getBoundingClientRect(), b = r.getBoundingClientRect();
   const covered = !!p && b.right > p.left + 1 && b.bottom > p.top + 1;
-  return { top: r.getClientRects()[0].top, seen: b.top >= 0 && b.bottom <= innerHeight && !covered };
+  return { top: [...r.getClientRects()].find((x) => x.width > 6).top, bottom: b.bottom, seen: b.top >= 0 && b.bottom <= innerHeight && !covered };
 }, id);
+const box = (page) => page.evaluate(() => {
+  const r = document.getElementById("share-ui").shadowRoot.querySelector(".note")?.getBoundingClientRect();
+  return r && { top: r.top, bottom: r.bottom, inside: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth };
+});
 const mark = async (page, id, y) => {
   await page.evaluate(([id, y]) => {
     const t = document.getElementById(id).firstChild, r = document.createRange(); r.setStart(t, 120); r.setEnd(t, 160);
@@ -63,14 +67,19 @@ try {
       for (const [spot, y] of [["high", ht * 0.2], ["low", ht * 0.75]]) {
         await mark(page, "p17", y);
         const a = await where(page, "p17");
-        await button(page, "Comment").click(); await page.waitForTimeout(600);
-        const b = await where(page, "p17"), side = w >= 860;
-        check(`${at}, passage ${spot}: visible while commenting`, b.seen, JSON.stringify([a, b]));
-        if (side || spot === "high") check(`${at}, passage ${spot}: stays at its height`, Math.abs(a.top - b.top) < 3, `${a.top} -> ${b.top}`);
-        await page.keyboard.type("x"); await page.keyboard.press("Backspace");
-        await button(page, "Close (Esc)").or(button(page, "Close (esc)")).click(); await page.waitForTimeout(600);
+        await button(page, "Comment").click(); await page.waitForTimeout(400);
+        const b = await where(page, "p17"), n = await box(page);
+        check(`${at}, passage ${spot}: the page stays put while commenting`, Math.abs(a.top - b.top) < 1, `${a.top} -> ${b.top}`);
+        check(`${at}, passage ${spot}: the box is next to it and covers none of it`, n && n.inside && (Math.abs(n.top - b.bottom) < 12 || Math.abs(n.bottom - b.top) < 12), JSON.stringify([b, n]));
+        await page.keyboard.type("unsent"); await page.keyboard.press("Escape");
+        check(`${at}, passage ${spot}: Esc closes the box`, !(await box(page)));
+        // The same with the list of all comments.
+        await button(page, "Comments, 0 open").click(); await page.waitForTimeout(600);
         const c = await where(page, "p17");
-        check(`${at}, passage ${spot}: stays when the comments close`, Math.abs(c.top - b.top) < 3, `${b.top} -> ${c.top}`);
+        if (spot === "high") check(`${at}: stays in place when the comments open`, Math.abs(a.top - c.top) < 45 && c.seen, `${a.top} -> ${c.top}`);
+        await button(page, "Close (Esc)").or(button(page, "Close (esc)")).click(); await page.waitForTimeout(600);
+        const d = await where(page, "p17");
+        if (spot === "high") check(`${at}: stays in place when the comments close`, Math.abs(d.top - c.top) < 45, `${c.top} -> ${d.top}`);
       }
       // Without a passage: the text about a third down.
       await mark(page, "p25", ht * 0.3); await page.evaluate(() => getSelection().removeAllRanges());
@@ -104,6 +113,39 @@ try {
       check("the share dialog copies the section on screen", (await clip()) === `${B}/long/#chapter-5`, await clip());
     }
     await access("long", "feedback");
+
+    // A whole round: write, send, open at the passage, answer, done.
+    const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 } }), page = await ctx.newPage();
+    await ctx.addCookies([{ name: "__Host-share", value: key, domain: "localhost", path: "/", secure: true, httpOnly: true, sameSite: "Lax" }]);
+    if (engine === "webkit") await ctx.route(`${B}/**`, async (r) => { // WebKit keeps no Secure cookie over http
+      try { await r.fulfill({ response: await r.fetch({ headers: { ...r.request().headers(), cookie: `__Host-share=${key}`, origin: B } }) }); } catch {}
+    });
+    page.on("pageerror", (e) => check("no script error", false, e.message));
+    await page.goto(`${B}/inner/`); await button(page, "Share").waitFor();
+    const pin = page.getByRole("button", { name: /^Open comment/ });
+    await mark(page, "p17", 300); await button(page, "Comment").click();
+    await page.keyboard.type("half a thought"); await page.keyboard.press("Escape");
+    await mark(page, "p17", 300); await button(page, "Comment").click();
+    const text = page.getByRole("textbox", { name: "Write a comment" });
+    check(`${engine}: text survives Esc`, (await text.inputValue()) === "half a thought");
+    await text.fill("Is this true?"); await page.keyboard.press("Enter"); await pin.waitFor();
+    check(`${engine}: box is gone after sending, a pin marks the place`, !(await box(page)) && (await button(page, "Comments, 1 open").count()) === 1);
+    const before = await where(page, "p17"); await pin.click();
+    check(`${engine}: the pin opens the thread there`, (await box(page))?.inside && (await page.getByText("Is this true?").count()) === 1 && (await where(page, "p17")).top === before.top);
+    await button(page, "Reply").click(); await page.getByRole("textbox", { name: "Reply" }).fill("Yes."); await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Open comment with 1 reply" }).waitFor();
+    const gap = () => page.evaluate(() => { const r = document.getElementById("share-ui").shadowRoot, t = document.getElementById("p17").firstChild, g = document.createRange(); g.setStart(t, 120); g.setEnd(t, 160); return r.querySelector(".pin").getBoundingClientRect().top - [...g.getClientRects()].at(-1).top; });
+    const g1 = await gap(); await page.evaluate(() => document.querySelector("main").scrollBy(0, 90)); await page.waitForTimeout(200);
+    check(`${engine}: pin scrolls along in a page with its own scrolling area`, Math.abs(g1 - (await gap())) < 1.5, `${g1} ${await gap()}`);
+    await button(page, "Done").click(); await page.waitForFunction(() => !document.getElementById("share-ui").shadowRoot.querySelector(".note,.pin"));
+    check(`${engine}: done closes the box and takes the pin away`, true);
+    // The page says the same thing many times: the comment belongs to the one that was marked.
+    await page.evaluate(() => { const d = document.createElement("div"); d.innerHTML = "<p>The same words in every row of this list, and nothing else around them at all.</p>".repeat(9); document.querySelector("main").prepend(d);
+      document.querySelector("main").scrollTop = 0; const t = d.children[6].firstChild, r = document.createRange(); r.setStart(t, 4); r.setEnd(t, 14);
+      getSelection().removeAllRanges(); getSelection().addRange(r); document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })); });
+    await button(page, "Comment").click(); await text.fill("Here"); await page.keyboard.press("Enter"); await pin.waitFor();
+    check(`${engine}: repeated text keeps its comment in the right row`, await page.evaluate(() => Math.abs(document.querySelector("main > div").children[6].getBoundingClientRect().top - document.getElementById("share-ui").shadowRoot.querySelector(".pin").getBoundingClientRect().top) < 25));
+    await pin.click(); await button(page, "Done").click(); await pin.waitFor({ state: "detached" });
     await browser.close();
   }
 } finally {

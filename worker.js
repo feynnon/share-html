@@ -116,6 +116,7 @@ function cleanAnchor(a) {
   const out = {};
   for (const [k, max] of [["quote", 2000], ["prefix", 80], ["suffix", 80], ["element", 500], ["label", 200]])
     if (typeof a[k] === "string" && a[k]) out[k] = a[k].slice(0, max);
+  if (Number.isInteger(a.nth) && a.nth > 0 && a.nth < 10000) out.nth = a.nth; // which one, if the page says the same thing several times
   return out.quote || out.element ? out : null;
 }
 

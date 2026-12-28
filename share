@@ -507,7 +507,8 @@ def cmd_comments(a):
             print(f"  on: {c['path']}")
         at = c["anchor"] or {}
         if "quote" in at:
-            print(f"  at: …{at.get('prefix', '')}[[{at['quote']}]]{at.get('suffix', '')}…")
+            which = f" (the page says this several times, this is number {at['nth'] + 1})" if at.get("nth") else ""
+            print(f"  at: …{at.get('prefix', '')}[[{at['quote']}]]{at.get('suffix', '')}…{which}")
         elif "element" in at:
             print(f"  at element: {at['element']} ({at.get('label', '')})")
         for m in [c, *(x for x in comments if x["parent"] == c["id"])]:

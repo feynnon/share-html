@@ -8,7 +8,7 @@ https://share.you.workers.dev/coffee-report-k3v9x2mq7w4tz8ph/
 private: only your own signed-in devices can open it
 ```
 
-![A published page with comments beside the text](docs/comments.png)
+![A published page with a comment open at its passage](docs/comments.png)
 
 Coding agents write good HTML reports, but the file sits on your disk. Hosted artifacts solve that for one vendor at a time. `share` works the same from Claude Code, Codex, OpenCode, T3 Code or your terminal: any agent that can run a command can publish, read your comments and fix the page.
 
@@ -48,7 +48,7 @@ share rule                     # the instructions for your agents, to paste anyw
 
 ![The share dialog](docs/share.png)
 
-On the page, you get two buttons. **Share** sets who may open it. **Comments** opens the thread list: select any passage and press Comment, or use the target icon for an image, chart or table. "Copy the task for your agent" puts a ready message on your clipboard. The passage you comment on stays where it is on your screen. The buttons are in English or German, by browser language.
+On the page, you get two buttons. **Share** sets who may open it. To comment, select any passage and press Comment: the box opens right there and the page stays where it is. A small number marks each commented passage; click it to read and answer. **Comments** lists all threads, and its target icon lets you pick an image, chart or table. "Copy the task for your agent" puts a ready message on your clipboard. The buttons are in English or German, by browser language.
 
 **Links to sections:** every heading has its own link, such as `…/coffee-report-k3v9x2mq7w4tz8ph/#next-step`, on every page and for every reader. Point at a heading (on a phone, tap it) and press the link button, or take it from the share dialog. `share sections <page>` lists them for your agent. A link keeps working in new versions as long as its heading keeps its text.
 

@@ -24,6 +24,7 @@
       feedback: "Anyone with the link: comment", feedbackHint: "They also see all comments so far",
       share: "Share", shareTitle: "Share this page", who: "Who can open this page?", linkCopied: "Link copied", copyLink: "Copy link",
       reload: "Load new version", open: (n) => `Comments, ${n} open`, click: "Click an image or element",
+      thread: (n) => (n > 1 ? `Open comment with ${n - 1} ${n > 2 ? "replies" : "reply"}` : "Open comment"),
       section: "Copy link to this section", here: (t) => `Copy link to “${t}”`,
     },
     de: {
@@ -42,6 +43,7 @@
       feedback: "Alle mit dem Link: kommentieren", feedbackHint: "Sie sehen auch alle bisherigen Kommentare",
       share: "Teilen", shareTitle: "Seite teilen", who: "Wer darf die Seite öffnen?", linkCopied: "Link kopiert", copyLink: "Link kopieren",
       reload: "Neue Version laden", open: (n) => `Kommentare, ${n} offen`, click: "Klicke auf ein Bild oder Element",
+      thread: (n) => (n > 1 ? `Kommentar mit ${n - 1} ${n > 2 ? "Antworten" : "Antwort"} öffnen` : "Kommentar öffnen"),
       section: "Link zu diesem Abschnitt kopieren", here: (t) => `Link zu „${t}“ kopieren`,
     },
   }[lang];
@@ -53,6 +55,8 @@
   let draft = null;        // {anchor} while a new comment is being written
   let active = null;       // id of the comment whose passage is lit up
   let selected = null;     // anchor of the current text selection
+  let box = null;          // the box at a passage: {} for a new comment, {ids} for open threads
+  let unsent = "";         // text of a box that was closed without sending
   let kept = null;         // the spot that stays in place while the comments open and close
 
   // ---------- helpers ----------
@@ -130,16 +134,24 @@
     while (from < to && t.s[from] === " ") from++;
     while (to > from && t.s[to - 1] === " ") to--;
     if (from < 0 || to <= from) return null;
-    return { quote: t.s.slice(from, to).slice(0, 2000), prefix: t.s.slice(Math.max(0, from - 40), from), suffix: t.s.slice(to, to + 40) };
+    const a = { quote: t.s.slice(from, to).slice(0, 2000), prefix: t.s.slice(Math.max(0, from - 40), from), suffix: t.s.slice(to, to + 40) };
+    const nth = matches(a, t).indexOf(from);
+    return nth > 0 ? { ...a, nth } : a;
   };
   const common = (a, b, fromEnd) => { let i = 0; while (i < a.length && i < b.length && (fromEnd ? a.at(-1 - i) === b.at(-1 - i) : a[i] === b[i])) i++; return i; };
-  const rangeFromAnchor = (a, t) => {
-    let best = -1, score = -1;
+  // Where the quote stands with the best fitting surroundings. Several places: the page repeats itself there.
+  const matches = (a, t) => {
+    let best = [], score = -1;
     for (let i = t.s.indexOf(a.quote); i >= 0; i = t.s.indexOf(a.quote, i + 1)) {
       const sc = common(t.s.slice(Math.max(0, i - 40), i), a.prefix || "", true) + common(t.s.slice(i + a.quote.length, i + a.quote.length + 40), a.suffix || "");
-      if (sc > score) { score = sc; best = i; }
+      if (sc > score) { score = sc; best = []; }
+      if (sc === score) best.push(i);
     }
-    if (best < 0) return null;
+    return best;
+  };
+  const rangeFromAnchor = (a, t) => {
+    const all = matches(a, t), best = all[a.nth || 0] ?? all.at(-1);
+    if (best === undefined) return null;
     const r = document.createRange(), e = best + a.quote.length - 1;
     r.setStart(t.nodes[t.at[best]], t.off[best]); r.setEnd(t.nodes[t.at[e]], t.off[e] + 1);
     return r;
@@ -229,14 +241,14 @@
 
   // ---------- shell ----------
   const host = h("div", { id: "share-ui" });
-  host.style.cssText = "all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647";
+  host.style.cssText = "all:initial;position:absolute;top:0;left:0;width:0;height:0;z-index:2147483647";
   const root = host.attachShadow({ mode: "open" });
   root.append(h("style", { textContent: `
 :host{--bg:#fff;--fg:#1c1b19;--mut:#6c6a64;--line:#e4e2dc;--soft:#f5f4f0;--acc:#1c1b19;--onacc:#fff;--mark:#e0a800;--bad:#b3261e;--sh:0 1px 2px #0001,0 8px 28px #0002}
 @media (prefers-color-scheme:dark){:host{--bg:#262624;--fg:#f3f1ea;--mut:#a9a69c;--line:#3d3c38;--soft:#30302d;--acc:#f3f1ea;--onacc:#1c1b19;--bad:#ff9d94;--sh:0 1px 2px #0006,0 8px 28px #0008}}
 @media print{:host{display:none}}
 *{box-sizing:border-box}
-.bar,.pop,.panel,.sel,.sec,.tip{position:fixed;font:14px/1.45 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);border:1px solid var(--line);box-shadow:var(--sh)}
+.bar,.pop,.panel,.sel,.sec,.note,.tip{position:fixed;font:14px/1.45 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);border:1px solid var(--line);box-shadow:var(--sh)}
 button,textarea,input{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;gap:7px;min-height:34px}
 button:hover{background:var(--soft)} button:disabled{opacity:.45;cursor:default}
@@ -268,14 +280,18 @@ textarea,input{width:100%;border:1px solid var(--line);border-radius:9px;backgro
 textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;gap:8px}.err{color:var(--bad);font-size:13px}.err:empty{display:none}
 .sel{border-radius:10px;padding:3px}.sec{padding:0;border-radius:9px;transition:opacity .12s}.sec button{padding:5px 8px;min-height:30px;color:var(--mut)}.sec button:hover{color:var(--fg)}
 .here{width:100%;justify-content:center;border:1px solid var(--line);margin-top:8px}.here span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tip{left:50%;top:16px;transform:translateX(-50%);border-radius:12px;padding:6px 6px 6px 14px;display:flex;align-items:center;gap:8px}
-.box{position:fixed;pointer-events:none;border:2px solid var(--mark);border-radius:6px;background:#e0a80018}
+.box{position:absolute;pointer-events:none;border:2px solid var(--mark);border-radius:6px;background:#e0a80018}
+.note{position:absolute;width:min(320px,calc(100vw - 20px));max-height:min(420px,calc(var(--seen,100vh) - 24px));overflow:auto;overscroll-behavior:contain;border-radius:14px;padding:12px}
+.note .card{border:0;border-radius:0;padding:0}.note .card+.card{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.pin{position:absolute;min-height:0;min-width:18px;height:18px;padding:0 4px;justify-content:center;border-radius:9px 9px 9px 2px;background:var(--mark);color:#1c1b19;font:600 11px/1 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1.5px var(--bg)}
+.pin:hover{background:var(--mark)}.pin::after{content:"";position:absolute;inset:-9px}
 .empty{text-align:center;color:var(--mut);padding:36px 20px}
 @media (max-width:859px){.panel{top:auto;left:0;bottom:var(--keys,0px);width:auto;height:calc(var(--seen,100dvh)*.62);border-width:1px 0 0;border-radius:16px 16px 0 0}}
 @media (max-width:699px){
-.bar{top:auto;bottom:calc(12px + env(safe-area-inset-bottom))}.pop{top:auto;bottom:calc(64px + env(safe-area-inset-bottom))}button{min-height:40px}.tip{width:calc(100vw - 24px);justify-content:space-between}}
+.bar{top:auto;bottom:calc(12px + env(safe-area-inset-bottom))}.pop{top:auto;bottom:calc(64px + env(safe-area-inset-bottom))}button:not(.pin){min-height:40px}.tip{width:calc(100vw - 24px);justify-content:space-between}}
 ` }));
-  const layer = h("div"), boxes = h("div"), selBtn = h("div"), secBtn = h("div");
-  root.append(boxes, secBtn, layer, selBtn);
+  const layer = h("div"), boxes = h("div"), selBtn = h("div"), secBtn = h("div"), pins = h("div"), note = h("div");
+  root.append(boxes, pins, secBtn, note, layer, selBtn);
   document.documentElement.append(host);
   const marks = h("style", { textContent: "::highlight(share-all){background:#f5c84266}::highlight(share-active){background:#f5b800;color:#1c1b19}" });
   document.head.append(marks);
@@ -294,19 +310,48 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   // The page moves aside for the comments; where they come up from below it gets room to scroll its end above them.
   const makeRoom = () => {
     const s = document.documentElement.style;
-    s.marginRight = panel && beside() ? "360px" : ""; s.paddingBottom = panel && !beside() ? "62vh" : "";
+    const keys = box ? parseFloat(host.style.getPropertyValue("--keys")) || 0 : 0;
+    s.marginRight = panel && beside() ? "360px" : ""; s.paddingBottom = panel && !beside() ? "62vh" : keys ? `${keys}px` : "";
   };
   const openPanel = (on, passage) => hold(passage, () => {
+    closeBox();
     panel = on; dialog = false; if (!on) { draft = null; active = null; }
     makeRoom(); render();
   });
   const compose = (anchor) => {
-    draft = { anchor }; selected = null; picking = false; active = null; getSelection()?.removeAllRanges();
-    openPanel(true, anchor && locate(anchor, readText())); selBtn.replaceChildren();
-    root.querySelector("#new textarea")?.focus({ preventScroll: true });
+    getSelection()?.removeAllRanges(); selBtn.replaceChildren(); selected = null; picking = false;
+    if (!anchor) { openPanel(true); draft = { anchor }; render(); return root.querySelector("#new textarea").focus({ preventScroll: true }); }
+    if (panel && !beside()) openPanel(false); else closeBox();
+    draft = { anchor }; active = null; dialog = false; box = {}; render();
+    const f = form({ placeholder: TEXT.write, button: TEXT.comment, cancel: (how) => { closeBox(); if (how !== "esc") unsent = ""; },
+      send: async (body, name) => { await call("POST", "comments", { path, body, name, anchor }); draft = null; closeBox(); unsent = ""; } });
+    kept = letterOf(target);
+    openBox(f); const t = f.querySelector("textarea"); t.value = unsent; t.focus({ preventScroll: true });
+  };
+  // ---------- the box at the passage: the page stays where it is ----------
+  const openBox = (content) => {
+    note.replaceChildren(h("div", { class: "note", role: "dialog", "aria-label": TEXT.comment }, content));
+    resized.observe(note.firstChild); makeRoom(); placeBox(true);
+  };
+  const closeBox = () => {
+    if (!box) return;
+    if (draft) unsent = note.querySelector("textarea")?.value || "";
+    box = null; draft = null; active = null; note.replaceChildren(); makeRoom(); paint();
+  };
+  const drawBox = (fresh) => {
+    const open = threads().filter((c) => box.ids.includes(c.id) && !c.resolved);
+    if (!open.length) return closeBox();
+    const t = readText(), cards = open.map((c) => card(c, t, true));
+    if (fresh) openBox(cards); else { note.firstChild.replaceChildren(...cards); placeBox(); }
+  };
+  const showThreads = (ids) => {
+    if (panel) { active = ids[0]; if (!busy()) render(); else paint(); return root.querySelector(".card.act")?.scrollIntoView({ block: "nearest" }); }
+    if (box && !draft && busy()) return; // an answer is being written
+    const again = String(box?.ids) === String(ids); closeBox(); if (again) return;
+    dialog = false; active = ids[0]; box = { ids }; render(); kept = letterOf(target); drawBox(true);
   };
   const jump = (c) => {
-    active = c.id; settling++; const spot = locate(c.anchor, readText());
+    closeBox(); active = c.id; settling++; const spot = locate(c.anchor, readText());
     if (spot) {
       const el = spot.nodeType ? spot : spot.startContainer.parentElement;
       for (let d = el.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
@@ -340,7 +385,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     box.addEventListener("keydown", (e) => {
       // Enter sends, Shift+Enter makes a new line (on phones Return stays a new line); Cmd/Ctrl+Enter always sends.
       if (e.key === "Enter" && !e.isComposing && (e.metaKey || e.ctrlKey || (!e.shiftKey && !touch))) { e.preventDefault(); f.requestSubmit(); }
-      if (e.key === "Escape" && cancel) cancel();
+      if (e.key === "Escape" && cancel) cancel("esc");
       e.stopPropagation(); // shortcuts of the page must not fire while typing
     });
     return f;
@@ -349,7 +394,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     a.quote || `${TEXT.element}: ${a.label || a.element}`, gone ? TEXT.missing : "");
   const message = (c) => h("div", {}, h("div", { class: "who" }, h("b", {}, c.author),
     h("span", { class: "mut" }, `${c.role === "guest" ? TEXT.guest + " · " : ""}${ago(c.created)}`)), h("div", { class: "text" }, c.body));
-  const card = (c, t) => {
+  const card = (c, t, inBox) => {
     const kids = data.comments.filter((x) => x.parent === c.id), slot = h("div");
     const act = (method, body) => async (e) => {
       e.currentTarget.disabled = true;
@@ -357,7 +402,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     };
     let sure = false;
     return h("div", { class: "card" + (active === c.id ? " act" : ""), "data-id": c.id },
-      quoteOf(c.anchor, () => jump(c), c.anchor && !locate(c.anchor, t)), message(c), kids.map((k) => h("div", { class: "reply" }, message(k))), slot,
+      !inBox && quoteOf(c.anchor, () => jump(c), c.anchor && !locate(c.anchor, t)), message(c), kids.map((k) => h("div", { class: "reply" }, message(k))), slot,
       h("div", { class: "acts" },
         h("button", { type: "button", onclick: () => {
           slot.replaceChildren(h("div", { class: "reply" }, form({ placeholder: TEXT.reply, button: TEXT.send,
@@ -374,8 +419,8 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
         icon("pin", TEXT.pick, () => { picking = true; dialog = false; if (!beside()) { panel = false; makeRoom(); } render(); }),
         icon("close", `${TEXT.close} (${KEY.esc})`, () => openPanel(false))),
       h("div", { class: "list" },
-        draft ? h("div", { class: "card act", id: "new" }, quoteOf(draft.anchor, () => {}), form({ placeholder: TEXT.write, button: TEXT.comment,
-          send: async (body, name) => { await call("POST", "comments", { path, body, name, anchor: draft.anchor }); draft = null; }, cancel: () => { draft = null; render(); } }))
+        draft && !draft.anchor ? h("div", { class: "card act", id: "new" }, form({ placeholder: TEXT.write, button: TEXT.comment,
+          send: async (body, name) => { await call("POST", "comments", { path, body, name, anchor: null }); draft = null; }, cancel: () => { draft = null; render(); } }))
           : h("button", { type: "button", style: "border:1px solid var(--line);justify-content:center", onclick: () => compose(null) }, TEXT.whole),
         !open.length && !draft && h("div", { class: "empty" }, TEXT.none),
         open.map((c) => card(c, t)),
@@ -414,21 +459,74 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     ].filter(Boolean));
     if (scroll) { const l = root.querySelector(".list"); if (l) l.scrollTop = scroll; }
     paint();
+    if (box?.ids && note.firstChild) drawBox();
   };
   // Lights up commented passages without changing the page's own DOM.
+  let spots = [], target = null; // where the comments are, and the passage the box belongs to
   const paint = () => {
-    const t = readText(), all = [], lit = [], frames = [];
+    const t = readText(), all = [], lit = [];
+    spots = []; target = null;
     const show = [...threads().filter((c) => !c.resolved || c.id === active), ...(draft?.anchor ? [{ id: "draft", anchor: draft.anchor }] : [])];
     for (const c of show) {
       const spot = locate(c.anchor, t); if (!spot) continue;
       const on = c.id === active || c.id === "draft";
+      if (on) target = spot;
       if (!spot.nodeType) (on ? lit : all).push(spot);
-      else if (panel) frames.push(spot);
+      spots.push({ id: c.id, spot, on, n: 1 + data.comments.filter((x) => x.parent === c.id).length });
     }
     if (window.Highlight && CSS.highlights) { CSS.highlights.set("share-all", new Highlight(...all)); CSS.highlights.set("share-active", new Highlight(...lit)); }
-    boxes.replaceChildren(...frames.map(frame));
+    place();
   };
-  const frame = (el) => { const r = el.getBoundingClientRect(); return h("div", { class: "box", style: `left:${r.left - 3}px;top:${r.top - 3}px;width:${r.width + 6}px;height:${r.height + 6}px` }); };
+  // First and last line of a passage; nothing if it is hidden or scrolled out of an area of the page.
+  const linesOf = (spot) => {
+    const all = (spot.nodeType ? [spot.getBoundingClientRect()] : [...spot.getClientRects()]).filter((r) => r.width && r.height), last = all.at(-1);
+    if (!last) return null;
+    for (let el = (spot.nodeType ? spot : spot.endContainer).parentElement; el && el !== document.body; el = el.parentElement) {
+      if (getComputedStyle(el).overflowY === "visible") continue;
+      const r = el.getBoundingClientRect(); if (last.bottom < r.top || last.top > r.bottom) return null;
+    }
+    return { first: all[0], last };
+  };
+  const right = () => document.documentElement.clientWidth - (panel && beside() ? 360 : 0);
+  // Pins and frames sit in the document itself, so they scroll along with the text.
+  const place = () => {
+    if (picking) return;
+    const o = host.getBoundingClientRect(), frames = [], at = [];
+    for (const { id, spot, on, n } of spots) {
+      const l = linesOf(spot); if (!l) continue;
+      if (spot.nodeType && (panel || on)) frames.push(frame(spot));
+      if (id === "draft") continue;
+      const x = Math.min(l.last.right - (spot.nodeType ? 14 : 5), right() - 22) - o.left, y = l.last.top - 12 - o.top;
+      const same = at.find((p) => Math.abs(p.x - x) < 16 && Math.abs(p.y - y) < 16);
+      if (same) { same.ids.push(id); same.n += n; } else at.push({ x, y, n, ids: [id] });
+    }
+    boxes.replaceChildren(...frames);
+    at.forEach((p, i) => {
+      const b = pins.children[i] || pins.appendChild(h("button", { type: "button", class: "pin", onclick: (e) => showThreads(e.currentTarget.ids) }));
+      b.ids = p.ids; b.textContent = p.n; b.title = TEXT.thread(p.n); b.setAttribute("aria-label", TEXT.thread(p.n)); b.style.left = `${p.x}px`; b.style.top = `${Math.max(0, p.y)}px`;
+    });
+    while (pins.children.length > at.length) pins.lastChild.remove();
+    placeBox();
+  };
+  // Below the passage if there is room, else above it. Only if neither fits (a phone with its keyboard open) the page moves, just far enough.
+  const placeBox = (fresh) => {
+    const el = note.firstChild, l = el && target && linesOf(target); if (!l) return;
+    const v = visualViewport, top = v?.offsetTop || 0, bottom = top + (v?.height || innerHeight), tall = el.offsetHeight, gap = 8;
+    let { first, last } = l;
+    if (fresh) {
+      box.side = last.top >= top && last.bottom + tall + 2 * gap <= bottom ? "below" : first.bottom <= bottom && first.top - tall - 2 * gap >= top ? "above"
+        : last.bottom - first.top > (bottom - top) / 2 ? "over" : "below";
+      if (box.side === "over") box.dy = bottom - tall - 2 * gap - first.top; // a passage taller than half the window
+      const d = box.side === "below" ? Math.min(last.bottom + tall + 2 * gap - bottom, first.top - top - gap) : 0;
+      if (d > 0 || first.top < top && box.side === "below") { moveBy(target, d); ({ first, last } = linesOf(target) || l); }
+    }
+    const o = host.getBoundingClientRect(), y = { below: last.bottom + gap, above: first.top - tall - gap, over: first.top + box.dy }[box.side];
+    el.style.left = `${Math.max(10, Math.min(last.right - 60, right() - el.offsetWidth - 10)) - o.left}px`; el.style.top = `${y - o.top}px`;
+  };
+  const frame = (el) => { const r = el.getBoundingClientRect(), o = host.getBoundingClientRect(); return h("div", { class: "box", style: `left:${r.left - 3 - o.left}px;top:${r.top - 3 - o.top}px;width:${r.width + 6}px;height:${r.height + 6}px` }); };
+  let placing = 0;
+  const placeSoon = () => { cancelAnimationFrame(placing); placing = requestAnimationFrame(place); };
+  const resized = new ResizeObserver(placeSoon); resized.observe(document.body); // charts, <details>, late images
 
   // ---------- page events ----------
   const inUi = (e) => e.composedPath().includes(host);
@@ -451,6 +549,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   document.addEventListener("pointermove", (e) => { if (picking) boxes.replaceChildren(...(inUi(e) ? [] : [frame(e.target)])); });
   document.addEventListener("click", (e) => {
     if (inUi(e)) return;
+    const was = box && !busy() && box.ids; if (was) closeBox(); else if (draft?.anchor && !busy()) closeBox();
     if (picking) {
       e.preventDefault(); e.stopPropagation();
       const el = e.target.closest("svg") || e.target;
@@ -460,13 +559,13 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     if (!getSelection().isCollapsed || e.target.closest("a,button,input,summary,label")) return;
     // A click on a lit passage opens its comment.
     const t = readText();
-    const c = threads().find((x) => { if (x.resolved || !x.anchor?.quote) return false; const r = locate(x.anchor, t);
+    const hit = threads().filter((x) => { if (x.resolved || !x.anchor?.quote) return false; const r = locate(x.anchor, t);
       return r && [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom); });
-    if (c) { active = c.id; if (!panel) openPanel(true, locate(c.anchor, t)); else if (!busy()) render(); root.querySelector(".card.act")?.scrollIntoView({ block: "nearest" }); }
+    if (hit.length && String(was) !== String(hit.map((x) => x.id))) showThreads(hit.map((x) => x.id));
   }, true);
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || !(dialog || picking || panel)) return;
-    if (picking) { picking = false; render(); } else if (dialog) { dialog = false; render(); } else if (!busy()) openPanel(false);
+    if (e.key !== "Escape" || !(dialog || picking || panel || box)) return;
+    if (picking) { picking = false; render(); } else if (dialog) { dialog = false; render(); } else if (box) { if (draft || !busy()) closeBox(); } else if (!busy()) openPanel(false);
   });
   // A heading shows a small button that copies the link to its section: on hover, on phones by tapping the heading.
   let secFor = null;
@@ -491,13 +590,17 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   // The way from the heading to its button may lead over a gap.
   const nearSection = (e) => { const b = secBtn.firstChild?.getBoundingClientRect(); return b && e.clientX > b.left - 24 && e.clientX < b.right + 24 && e.clientY > b.top - 12 && e.clientY < b.bottom + 12; };
   document.addEventListener("pointermove", (e) => { if (secFor && !inUi(e) && !secFor.contains(e.target) && !nearSection(e)) hideSection(); });
-  addEventListener("scroll", () => { selBtn.replaceChildren(); hideSection(); if (boxes.childElementCount && !picking) paint(); }, { passive: true });
-  addEventListener("resize", () => { makeRoom(); paint(); });
+  addEventListener("scroll", () => { selBtn.replaceChildren(); hideSection(); }, { passive: true });
+  document.addEventListener("scroll", (e) => { if (e.target !== document) placeSoon(); }, { passive: true, capture: true }); // areas of the page that scroll by themselves
+  addEventListener("resize", () => { makeRoom(); placeSoon(); });
   // On phones the keyboard covers the lower part of the window; the comments move up with it.
   const keyboard = () => {
     const v = visualViewport, keys = Math.max(0, innerHeight - v.height - v.offsetTop);
     host.style.setProperty("--keys", v.scale > 1.01 ? "0px" : `${keys}px`); host.style.setProperty("--seen", v.scale > 1.01 ? "100dvh" : `${v.height}px`);
+    if (box && keys !== lastKeys) { makeRoom(); placeBox(true); }
+    lastKeys = keys;
   };
+  let lastKeys = 0;
   if (window.visualViewport) { visualViewport.addEventListener("resize", keyboard); visualViewport.addEventListener("scroll", keyboard); }
 
   const tick = () => { if (!document.hidden) refresh().catch(() => {}); };
