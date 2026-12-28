@@ -3,7 +3,7 @@
 Put a local HTML page online with one command. Private by default, with a share dialog and comments your coding agent can read. It runs free on your own Cloudflare account.
 
 ```sh
-brew install feynnon/tap/share-html
+npm install -g github:feynnon/share-html
 share setup          # once, about three minutes
 share report.html    # prints the link
 ```
@@ -14,26 +14,25 @@ Coding agents write good HTML reports, but the file sits on your disk. Hosted ar
 
 ## Install
 
-On a Mac or on Linux with [Homebrew](https://brew.sh), the three lines above are all. You need no domain, no credit card and nothing else on your computer.
+On a Mac or on Linux, the three lines above are all. You need no domain and no credit card. Homebrew comes with the next release; without npm, see below how to install from source.
 
 `share setup` leads you through it: you sign up at [Cloudflare](https://dash.cloudflare.com/sign-up) if you have no account yet, press two buttons in a form that is already filled in, and paste the key it gives you. Then it puts the Worker online, signs your browser in and asks whether your agents should use `share` too.
 
-**Update:** `brew upgrade share-html`. Pages, links and comments stay as they are; the pages get the new buttons with your next publish.
+**Update:** run the first line again. Pages, links and comments stay as they are; the pages get the new buttons with your next publish.
 
 **Remove:** take your pages offline with `share rm <page>`, delete the `share` Worker in the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages), delete the token in [your profile](https://dash.cloudflare.com/profile/api-tokens), then:
 
 ```sh
-brew uninstall share-html
+npm uninstall -g share-html
 rm -r ~/.local/share/share-html ~/.config/share-html   # the list of pages, the copies and your key
 ```
 
 If your agents know about `share`, delete that section from their instructions, such as `~/.claude/CLAUDE.md`. Your own HTML files stay where they are.
 
-<details><summary>Without Homebrew, on Windows, or through an agent</summary>
+<details><summary>Without npm, on Windows, or through an agent</summary>
 
 All `share` needs is Python 3.9 or newer.
 
-- **npm:** `npm install -g github:feynnon/share-html`. The same line updates it, `npm uninstall -g share-html` removes it.
 - **Source:** `git clone https://github.com/feynnon/share-html && ln -s "$PWD/share-html/share" ~/.local/bin/share`. `git pull` updates it.
 - **Windows:** inside [WSL](https://learn.microsoft.com/windows/wsl/install), one of the ways above.
 - **Through an agent**, paste this:
