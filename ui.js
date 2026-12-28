@@ -65,7 +65,7 @@
   };
   // Shortcuts shown on the action itself, the way Sokki does it (handy-meetings docs/design/shortcuts.md):
   // a small key chip in the primary button, the key in an icon button's tooltip, in the platform's spelling.
-  const mac = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || "");
+  const mac = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || "");
   const touch = matchMedia("(hover: none) and (pointer: coarse)").matches; // phone keyboards: Return stays a new line
   const KEY = { enter: mac ? "↩\uFE0E" : "Enter", esc: mac ? "esc" : "Esc" };
   const kbd = (k) => h("kbd", { "aria-hidden": "true" }, k);
