@@ -13,6 +13,20 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci
-      - run: PATH=/usr/bin:$PATH ./test.sh  # the system Python, on macOS the oldest one we support
+      - run: PATH=/usr/bin:$PATH ./test.sh && PATH=/usr/bin:$PATH python3 test-cloud.py  # the system Python, on macOS the oldest one we support
       - run: npx playwright-core install --with-deps chromium webkit && node test-browser.mjs
         if: matrix.os == 'ubuntu-latest'
+  homebrew:  # a new computer: install, set up and publish with the installed command
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: |
+          [ ! -d /home/linuxbrew ] || eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          packaging/try-brew.sh --link

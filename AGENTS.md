@@ -26,22 +26,24 @@ can read. README.md says what it does and why it stays small.
 | `worker.js` | runs before every request: who may read; access rights and comments in a Durable Object |
 | `ui.js` | the buttons, the share dialog and the comments, in a shadow root on top of any page |
 | `agent-rule.md` | what `share rule` prints for other agents |
-| `test.sh`, `test-browser.mjs` | the Worker and command; the page in Chromium and WebKit |
+| `test.sh`, `test-cloud.py` | who gets what; the whole way against a stand-in for Cloudflare |
+| `test-browser.mjs` | the page in Chromium and WebKit |
+| `packaging/` | Homebrew formula, a trial installation, the release |
 
 ## Try it
 
 ```sh
-npm ci && ./test.sh
+npm ci && ./test.sh && python3 test-cloud.py
 npx playwright-core install chromium webkit && node test-browser.mjs
 ```
 
-Both need no Cloudflare account. Two checkouts testing at once each need a port of
+None of them needs a Cloudflare account. Two checkouts testing at once each need a port of
 their own: `SHARE_TEST_PORT=8901 ./test.sh`.
 
-A change comes with a check in one of the two. `ui.js` runs on top of pages it knows
+A change comes with a check in one of them. `ui.js` runs on top of pages it knows
 nothing about: it must not move, restyle or slow them. Its texts are in English and German.
 
 ## Changes
 
-One branch for one thing a user would notice, rebased on `main`, both tests green.
+One branch for one thing a user would notice, rebased on `main`, all tests green, with a line under "Next" in CHANGELOG.md.
 Research goes to `docs/research/` with date, question, result and sources.
