@@ -567,11 +567,12 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     const s = getSelection();
     if (picking || !data || !s.rangeCount || s.isCollapsed || !document.body.contains(s.anchorNode) || !s.toString().trim()) { selected = null; selBtn.replaceChildren(); }
   });
-  const offer = () => setTimeout(() => {
+  const offer = (scrolled) => setTimeout(() => {
     const s = getSelection();
     if (picking || !data || !s.rangeCount || s.isCollapsed || !document.body.contains(s.anchorNode) || document.activeElement?.matches?.("input,textarea,[contenteditable]")) return;
     const range = s.getRangeAt(0); selected = anchorFromRange(range); if (!selected) return;
     const r = [...range.getClientRects()].at(-1) || range.getBoundingClientRect();
+    if (scrolled && (r.bottom < 0 || r.top > innerHeight)) return;
     const b = h("div", { class: "sel" }, h("button", { type: "button", onpointerdown: (e) => e.preventDefault(), onclick: () => selected && compose(selected) }, svg(ICON.chat), TEXT.comment));
     b.style.left = `${Math.max(8, Math.min(r.right - 60, innerWidth - 160))}px`;
     b.style.top = `${Math.min(r.bottom + 8, innerHeight - 56)}px`;
@@ -623,8 +624,14 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   // The way from the heading to its button may lead over a gap.
   const nearSection = (e) => { const b = secBtn.firstChild?.getBoundingClientRect(); return b && e.clientX > b.left - 24 && e.clientX < b.right + 24 && e.clientY > b.top - 12 && e.clientY < b.bottom + 12; };
   document.addEventListener("pointermove", (e) => { if (secFor && !inUi(e) && !secFor.contains(e.target) && !nearSection(e)) hideSection(); });
-  addEventListener("scroll", () => { selBtn.replaceChildren(); hideSection(); }, { passive: true });
-  document.addEventListener("scroll", (e) => { if (e.target !== document) placeSoon(); }, { passive: true, capture: true }); // areas of the page that scroll by themselves
+  // While something scrolls the Comment button steps aside, then it comes back at the selected text.
+  let still = 0;
+  document.addEventListener("scroll", (e) => {
+    if (inUi(e)) return;
+    if (e.target !== document) placeSoon(); // an area of the page that scrolls by itself
+    hideSection();
+    if (selected) { selBtn.replaceChildren(); clearTimeout(still); still = setTimeout(() => selected && offer(true), 150); }
+  }, { passive: true, capture: true });
   addEventListener("resize", () => { makeRoom(); placeSoon(); });
   // On phones the keyboard covers the lower part of the window; the comments move up with it.
   const keyboard = () => {

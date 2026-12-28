@@ -67,6 +67,12 @@ try {
       await page.goto(`${B}/${slug}/`); await button(page, "Comments, 0 open").waitFor();
       for (const [spot, y] of [["high", ht * 0.2], ["low", ht * 0.75]]) {
         await mark(page, "p17", y);
+        if (spot === "high") { // scrolling after selecting must not lose the button
+          await page.evaluate(() => { const box = document.querySelector("main"); (box.scrollHeight > box.clientHeight + 5 ? box : document.scrollingElement).scrollBy({ top: -40, behavior: "instant" }); });
+          await page.waitForTimeout(400);
+          const p = await where(page, "p17"), c = await button(page, "Comment").boundingBox({ timeout: 2000 }).catch(() => null);
+          check(`${at}: the Comment button follows the selected text`, c && c.y > p.top && c.y < p.top + 120, JSON.stringify([p, c]));
+        }
         const a = await where(page, "p17");
         await button(page, "Comment").click(); await page.waitForTimeout(400);
         const b = await where(page, "p17"), n = await box(page);
