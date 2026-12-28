@@ -69,9 +69,14 @@ try {
         await mark(page, "p17", y);
         if (spot === "high") { // scrolling after selecting must not lose the button
           await page.evaluate(() => { const box = document.querySelector("main"); (box.scrollHeight > box.clientHeight + 5 ? box : document.scrollingElement).scrollBy({ top: -40, behavior: "instant" }); });
-          await page.waitForTimeout(400);
-          const p = await where(page, "p17"), c = await button(page, "Comment").boundingBox({ timeout: 2000 }).catch(() => null);
-          check(`${at}: the Comment button follows the selected text`, c && c.y > p.top && c.y < p.top + 120, JSON.stringify([p, c]));
+          // A slow machine delivers the scroll seconds late on a browser's first page, so wait for the button instead of a fixed time.
+          let p, c, good; const from = Date.now();
+          do {
+            await page.waitForTimeout(400); p = await where(page, "p17");
+            c = await button(page, "Comment").boundingBox({ timeout: 500 }).catch(() => null); good = c && c.y > p.top && c.y < p.top + 120;
+          } while (!good && Date.now() - from < 15000);
+          if (Date.now() - from > 2000) console.log(`     ${at}: the button took ${Date.now() - from} ms`);
+          check(`${at}: the Comment button follows the selected text`, good, JSON.stringify([p, c]));
         }
         const a = await where(page, "p17");
         await button(page, "Comment").click(); await page.waitForTimeout(400);
