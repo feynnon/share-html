@@ -254,7 +254,8 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
       } catch (x) { err.textContent = x instanceof TypeError ? TEXT.offline : x.message; ok.disabled = false; }
     } }, name, box, err, h("div", { class: "row" }, h("span", { class: "grow" }), cancel && h("button", { type: "button", onclick: cancel }, TEXT.cancel), ok));
     box.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); f.requestSubmit(); }
+      // Enter sends, Shift+Enter makes a new line; not while an IME is still composing.
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); f.requestSubmit(); }
       if (e.key === "Escape" && cancel) cancel();
       e.stopPropagation(); // shortcuts of the page must not fire while typing
     });
