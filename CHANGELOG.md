@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 1.2.0 (2026-12-29)
 
 - **Long pages stay quick:** on a page as long as a book, the Comment button now appears as soon as you select text, and Enter sends the comment at once. Before, each took about two seconds.
 - **Your own look, also for one project:** a small file `tapey-style.json` sets the colours, corners, shape and font of the buttons and comments. `tapey style` explains it to you or your agent, brings four ready-made ones and refuses what is hard to read. Without a file everything stays Tapey's.

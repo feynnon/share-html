@@ -1,6 +1,6 @@
 {
   "name": "tapey",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Put a local HTML page online with one command: private by default, with a share dialog and comments your coding agent can read. Free on your own Cloudflare account.",
   "license": "MIT",
   "repository": "github:feynnon/tapey",
