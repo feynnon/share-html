@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 1.1.0 (2026-12-29)
 
 **share-html is now Tapey.** The command is `tapey`, and a page you put online is a tapey. What you have stays: links, access rights, comments, signed-in devices, your two folders and your Worker `share`.
 
