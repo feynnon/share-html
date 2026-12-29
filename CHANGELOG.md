@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- **Esc cancels:** the Cancel button of a comment now shows its key, and Esc works from everywhere in the box. A comment you began at a passage is still there when you open the box again.
+
 ## 1.2.0 (2026-12-29)
 
 - **Long pages stay quick:** on a page as long as a book, the Comment button now appears as soon as you select text, and Enter sends the comment at once. Before, each took about two seconds.

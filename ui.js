@@ -424,6 +424,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
 
   // ---------- drawing ----------
   const icon = (name, label, onclick, extra = {}) => h("button", { type: "button", title: label, "aria-label": label, onclick, ...extra }, svg(ICON[name]));
+  const cancelButton = (onclick) => h("button", { type: "button", onclick, "aria-keyshortcuts": touch ? false : "Escape" }, TEXT.cancel, !touch && kbd(KEY.esc));
   const form = ({ placeholder, button, send, cancel }) => {
     const box = h("textarea", { placeholder, "aria-label": placeholder, maxLength: 5000, required: true });
     const name = !isOwner() && h("input", { placeholder: TEXT.name, "aria-label": TEXT.name, maxLength: 60, required: true, value: store.get("share-name"), autocomplete: "name" });
@@ -436,11 +437,11 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
         await send(box.value, name ? name.value : undefined);
         box.value = ""; await load(); render(); update();
       } catch (x) { err.textContent = x instanceof TypeError ? TEXT.offline : x.message; ok.disabled = false; }
-    } }, name, box, err, h("div", { class: "row" }, h("span", { class: "grow" }), cancel && h("button", { type: "button", onclick: cancel }, TEXT.cancel), ok));
-    box.addEventListener("keydown", (e) => {
+    } }, name, box, err, h("div", { class: "row" }, h("span", { class: "grow" }), cancelButton(cancel), ok));
+    f.addEventListener("keydown", (e) => {
       // Enter sends, Shift+Enter makes a new line (on phones Return stays a new line); Cmd/Ctrl+Enter always sends.
-      if (e.key === "Enter" && !e.isComposing && (e.metaKey || e.ctrlKey || (!e.shiftKey && !touch))) { e.preventDefault(); f.requestSubmit(); }
-      if (e.key === "Escape" && cancel) cancel("esc");
+      if (e.key === "Enter" && e.target === box && !e.isComposing && (e.metaKey || e.ctrlKey || (!e.shiftKey && !touch))) { e.preventDefault(); f.requestSubmit(); }
+      if (e.key === "Escape" && !e.isComposing) cancel("esc");
       e.stopPropagation(); // shortcuts of the page must not fire while typing
     });
     return f;
@@ -510,7 +511,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
         h("button", { type: "button", "aria-label": TEXT.open(n), onclick: () => openPanel(true) }, svg(ICON.chat), n ? String(n) : TEXT.comments),
         isOwner() && h("button", { type: "button", class: "main", "aria-expanded": dialog, onclick: () => { dialog = !dialog; render(); } }, TEXT.share)),
       dialog && !panel && drawDialog(), panel && !picking && drawPanel(),
-      picking && h("div", { class: "tip" }, TEXT.click, h("button", { type: "button", onclick: () => { picking = false; boxes.replaceChildren(); render(); } }, TEXT.cancel)),
+      picking && h("div", { class: "tip" }, TEXT.click, cancelButton(() => { picking = false; boxes.replaceChildren(); render(); })),
     ].filter(Boolean));
     if (scroll) { const l = root.querySelector(".list"); if (l) l.scrollTop = scroll; }
     paint();

@@ -91,7 +91,7 @@ round corners: its ends are torn. The values are for `--r:1`.
 | Part | Rule |
 |---|---|
 | buttons | top right, on phones bottom right; one filled button at most |
-| keys | in the button they belong to, spelled like the system does: ↩ on a Mac, Enter elsewhere; none on touch screens |
+| keys | in the button they belong to (sending and cancelling), spelled like the system does: ↩ and esc on a Mac, Enter and Esc elsewhere; none on touch screens |
 | comment box | right below the passage, above it if there is no room; Esc closes it and keeps the text |
 | strip | 72 by 17, turned 3° left, half on the box, half off it, on the side of the passage; never over the passage or over words in the box |
 | numbers | a piece of tape at the end of the passage, 17 high, turned 6° left, with the count of comments; the area to hit is 9 larger on each side |

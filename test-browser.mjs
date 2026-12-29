@@ -169,10 +169,17 @@ try {
     await mark(page, "p17", 300); await button(page, "Comment").click();
     const text = page.getByRole("textbox", { name: "Write a comment" });
     check(`${engine}: text survives Esc`, (await text.inputValue()) === "half a thought");
+    const cancel = button(page, "Cancel"), chip = () => cancel.locator("kbd").textContent();
+    check(`${engine}: Cancel shows its key`, /^esc$/i.test(await chip()) && (await cancel.getAttribute("aria-keyshortcuts")) === "Escape");
+    await cancel.focus(); await page.keyboard.press("Escape");
+    check(`${engine}: Esc also works from a button of the box`, !(await box(page)));
+    await mark(page, "p17", 300); await button(page, "Comment").click();
     await text.fill("Is this true?"); await page.keyboard.press("Enter"); await pin.waitFor();
     check(`${engine}: box is gone after sending, a pin marks the place`, !(await box(page)) && (await button(page, "Comments, 1 open").count()) === 1);
     const before = await where(page, "p17"); await pin.click();
     check(`${engine}: the pin opens the thread there`, (await box(page))?.inside && (await page.getByText("Is this true?").count()) === 1 && (await where(page, "p17")).top === before.top);
+    await button(page, "Reply").click(); check(`${engine}: a reply shows the key too`, /^esc$/i.test(await chip())); await page.keyboard.press("Escape");
+    check(`${engine}: Esc cancels the reply, the thread stays open`, !(await cancel.count()) && !!(await box(page)));
     await button(page, "Reply").click(); await page.getByRole("textbox", { name: "Reply" }).fill("Yes."); await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "Open comment with 1 reply" }).waitFor();
     const gap = () => page.evaluate(() => { const r = document.getElementById("share-ui").shadowRoot, t = document.getElementById("p17").firstChild, g = document.createRange(); g.setStart(t, 120); g.setEnd(t, 160); return r.querySelector(".pin").getBoundingClientRect().top - [...g.getClientRects()].at(-1).top; });
