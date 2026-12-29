@@ -108,21 +108,27 @@
   // ---------- anchors: find a passage again, also after the page changed ----------
   // The page as one string with single spaces, plus the text node and offset of each character.
   const BLOCKS = "p,li,td,th,dt,dd,h1,h2,h3,h4,h5,h6,div,section,article,header,footer,main,figure,figcaption,blockquote,pre,summary,details,body";
-  const readText = () => {
-    let s = "", last = null; const nodes = [], at = [], off = [];
+  // Built once per state of the page: a long page has hundreds of thousands of letters, and selecting,
+  // clicking and placing the notes all ask for it. Any change to the page's text starts it over.
+  let known = null;
+  new MutationObserver(() => { known = null; }).observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+  const WHITE = /\s/;
+  const readText = () => known || (known = buildText());
+  const buildText = () => {
+    const out = [], nodes = [], at = [], off = []; let last = null, prev = "";
     const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
       acceptNode: (n) => n.parentElement?.closest("script,style,noscript,template") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
     for (let n; (n = walk.nextNode());) {
-      const i = nodes.push(n) - 1, block = n.parentElement.closest(BLOCKS);
-      if (block !== last && s && !s.endsWith(" ")) { s += " "; at.push(i); off.push(0); } // keep table cells and paragraphs apart
+      const i = nodes.push(n) - 1, block = n.parentElement.closest(BLOCKS), d = n.data;
+      if (block !== last && prev && prev !== " ") { out.push(" "); prev = " "; at.push(i); off.push(0); } // keep table cells and paragraphs apart
       last = block;
-      for (let j = 0; j < n.data.length; j++) {
-        const c = /\s/.test(n.data[j]) ? " " : n.data[j];
-        if (c === " " && s.endsWith(" ")) continue;
-        s += c; at.push(i); off.push(j);
+      for (let j = 0; j < d.length; j++) {
+        const c = WHITE.test(d[j]) ? " " : d[j];
+        if (c === " " && prev === " ") continue;
+        out.push(c); prev = c; at.push(i); off.push(j);
       }
     }
-    return { s, nodes, at, off };
+    return { s: out.join(""), nodes, at, off };
   };
   const anchorFromRange = (range) => {
     const t = readText(); let from = -1, to = -1;

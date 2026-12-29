@@ -22,13 +22,15 @@ const PAGES = {
     <details id="a"><summary>First title</summary>${para(2)}${para(3)}<details id="b"><summary><h3 style="display:inline">Nested title</h3></summary>${para(4)}</details></details>
     <details id="c" open><summary>Open title</summary>${para(5)}</details><details id="d"><summary>Nothing said here</summary>${para(6)}</details><div class="shut">${para(7)}</div><p>The end.</p></main>`,
 };
+// A page as long as a book: about 300,000 letters.
+PAGES.huge = `<!doctype html><title>Huge</title><style>${css}</style><main><h1>Huge</h1>${Array.from({ length: 3000 }, (_, i) => para(i + 1)).join("")}</main>`;
 PAGES.plain = PAGES.styled = PAGES.odd = PAGES.serif = PAGES.long;
 for (const [name, html] of Object.entries(PAGES)) { mkdirSync(join(T, "state/site", name), { recursive: true }); writeFileSync(join(T, "state/site", name, "index.html"), html); }
 const build = (version) => execFileSync("python3", ["-c", `
 import sys,test_dev;m=test_dev.load()
 m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1]
 mint,_=m.look(m.STYLES["mint"]);letter,_=m.look(m.STYLES["letter"]);odd={"day":{"bg":"red;} *{display:none","fg":"#123456","evil":"#ffffff"},"shape":"x","corners":"9px","font":"constructor"}
-test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v},"plain":{"updated":v},"styled":{"updated":v,"style":mint},"odd":{"updated":v,"style":odd},"serif":{"updated":v,"style":letter}})`, version], { env, stdio: "inherit" });
+test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v},"plain":{"updated":v},"styled":{"updated":v,"style":mint},"odd":{"updated":v,"style":odd},"serif":{"updated":v,"style":letter},"huge":{"updated":v}})`, version], { env, stdio: "inherit" });
 let version = 1; build("1");
 const key = readFileSync(join(T, "conf/owner-key"), "utf8").trim();
 const server = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--port", PORT, "--config", join(T, "state/build/wrangler.json")], { env, stdio: "ignore", detached: true });
@@ -64,7 +66,7 @@ const mark = async (page, id, y) => {
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 
 try {
-  await access("long", "feedback"); await access("inner", "feedback"); await access("plain", "feedback"); await access("styled", "feedback"); await access("odd", "feedback"); await access("serif", "feedback");
+  await access("long", "feedback"); await access("inner", "feedback"); await access("plain", "feedback"); await access("styled", "feedback"); await access("odd", "feedback"); await access("serif", "feedback"); await access("huge", "feedback");
   for (const [engine, type] of [["chromium", chromium], ["webkit", webkit]]) {
     const browser = await type.launch();
     for (const [w, ht] of [[1600, 1000], [1200, 800], [900, 700], [760, 900], [390, 780]]) for (const slug of ["long", "inner"]) {
@@ -213,6 +215,14 @@ try {
     await page.evaluate(() => { document.getElementById("a").open = false; }); await page.waitForTimeout(300);
     check(`${engine}: closing the part takes the box and the numbers along`, had && !(await box(page)) && (await numbers()) === shut, `${JSON.stringify(had)} ${await numbers()}`);
     for (const { id } of said) await fetch(`${B}/_api/comments/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${key}` } });
+
+    // On a very long page the Comment button still comes at once, and so does the comment after Enter.
+    await page.goto(`${B}/huge/`); await button(page, "Share").waitFor(); await mark(page, "p1500", 300);
+    let t0 = Date.now(); await button(page, "Comment").waitFor({ timeout: 10000 }); const shown = Date.now() - t0;
+    check(`${engine}: long page: the Comment button comes at once`, shown < 400, `${shown} ms`);
+    await button(page, "Comment").click(); await page.keyboard.type("quick"); t0 = Date.now(); await page.keyboard.press("Enter");
+    await page.getByRole("textbox", { name: "Write a comment" }).waitFor({ state: "detached", timeout: 15000 }); const sent = Date.now() - t0;
+    check(`${engine}: long page: Enter sends the comment at once`, sent < 1200, `${sent} ms`);
 
     // A new version arrives while the page is open: it loads by itself, the text stays in place.
     for (const slug of ["long", "inner"]) {
