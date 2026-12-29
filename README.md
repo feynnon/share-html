@@ -61,6 +61,7 @@ tapey comments <page>          # open comments with their passage and the source
 tapey reply <page> 3 "Fixed." --done
 tapey access <page> private|link|feedback
 tapey sections <page>          # a link to each section
+tapey style                    # your own colours for the buttons and comments
 tapey ls
 tapey rm <page>                # offline at once, comments included
 tapey login --copy             # sign in another device, such as your phone
@@ -76,6 +77,20 @@ On the page, you get two buttons. **Share** sets who may open it. To comment, se
 **New versions** appear by themselves: an open page reloads within half a minute, or as soon as you return to its window, and stays at the text you were reading. It waits while you write a comment, and it leaves the reload to you if you have typed something into the page itself.
 
 **Links to sections:** every heading has its own link, such as `…/coffee-report-k3v9x2mq7w4tz8ph/#next-step`, on every page and for every reader. Point at a heading (on a phone, tap it) and press the link button, or take it from the share dialog. `tapey sections <page>` lists them for your agent. A link keeps working in new versions as long as its heading keeps its text.
+
+## Your own look
+
+The buttons and comments come in Tapey's colours. To change them, tell your agent something like *"Give my Tapey pages the look of this project"*. It runs `tapey style`, which explains the rest.
+
+By hand: `tapey style mint --apply` in a project's folder gives all its pages a ready-made style (`ink`, `mint`, `letter`, `terminal`), with `--all` your other pages too. It writes a small file, `tapey-style.json`, that you can edit:
+
+```json
+{ "accent": "#0b6b4a", "mark": "#a5ecc9", "shape": "round", "font": "serif" }
+```
+
+It counts for the pages in its folder and below, and everything in it is optional. Tapey finds the colours for the night, and if something is hard to read it says so and names the nearest colour that works. The page itself never changes, and people with a read-only link see none of this.
+
+![The same comment in Tapey's look and in the four ready-made styles](docs/styles.png)
 
 ## How it works
 

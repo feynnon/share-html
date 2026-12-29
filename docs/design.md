@@ -1,8 +1,7 @@
 # Design guide
 
-Read this before you change how Tapey looks, moves or speaks. (Tapey is the new name of
-share-html, chosen by the owner on 2026-12-29; until the renaming, command and
-repository keep the old one.)
+Read this before you change how Tapey looks, moves or speaks. (Tapey was
+called share-html until 1.0.)
 
 ## Character
 
@@ -36,7 +35,7 @@ in `worker.js`.
 | `--line` `--soft` | `#ebe2dc` `#f8f3ef` | `#463b36` `#372e2a` | dividers; under the pointer |
 | `--edge` | `#8f7c72` | `#988579` | edge of a field |
 | `--acc` with `--onacc` | `#2b1a12` `#ffffff` | `#ffc233` `#2b1a12` | the one filled button |
-| `--tape` with `--ink` | `#ffc233` `#2b1a12` | the same | marked passage, strip |
+| `--tape` with `--ontape` | `#ffc233` `#2b1a12` | the same | marked passage, strip |
 | `--pin` with `--ink` | `#ff8da5` `#2b1a12` | the same | numbers |
 | `--focus` `--bad` | `#1f6fe0` `#b3261e` | `#7db4ff` `#ff9d94` | keyboard; went wrong |
 
@@ -51,9 +50,27 @@ in `worker.js`.
 ✓ quieter text in `--mut`
 ✗ quieter text with `opacity`; a yellow Share button by day
 
+## Styles of other people
+
+This guide is for Tapey's own look, the one everybody gets who doesn't choose. Owners can
+set another one in `tapey-style.json`: five colours, a shape, corners and a font. Every
+other colour comes from these, in `scheme()` in [`tapey`](../tapey), and always meets the
+contrast above; `./test.sh` tries thousands of combinations. So for a change of `ui.js`:
+
+- A new colour is a variable, set in `:host` by day and by night, and worked out in `scheme()`.
+- Corners are `calc(…px*var(--r))`, the font is `var(--font)`.
+- What sticks to the page has three shapes: tape, round, square. Only tape has the strip.
+- Values are checked twice, in `tapey` and in `ui.js`: a colour, a number or a known name,
+  never CSS. A style changes nothing on the page itself.
+- The sign-in page always looks like Tapey: a stranger must not learn from it which
+  project an address belongs to.
+
+✓ a sixth ready-made style
+✗ a setting for every detail
+
 ## Type
 
-The reader's system font: 14 for text, 13 for times and hints, 11 for numbers and keys,
+The reader's system font, unless the owner's style says otherwise: 14 for text, 13 for times and hints, 11 for numbers and keys,
 15 for a title, 16 in fields on phones, or iOS zooms in. We never load a font onto a page.
 
 The wordmark is drawn in [Shantell Sans](https://github.com/arrowtype/shantell-sans)
@@ -67,7 +84,7 @@ The wordmark is drawn in [Shantell Sans](https://github.com/arrowtype/shantell-s
 Buttons are at least 34 high, 40 on phones. The comment box is at most 320 wide, the list
 360. From 860 on the list sits beside the page, below that it comes up from the bottom.
 Corners: 14 what floats, 12 the bar and cards, 8 to 10 buttons and fields. Tape has no
-round corners: its ends are torn.
+round corners: its ends are torn. The values are for `--r:1`.
 
 ## Parts
 
@@ -130,4 +147,5 @@ yellow `#ffc233`, pink `#ff6f8f`, both `#ee4a3a`.
 
 `node docs/pictures.mjs` takes the README's pictures from `examples/demo.html`. With a
 folder it takes every state by day, by night and on a phone: look at them after a change
-of `ui.js`.
+of `ui.js`. With a style as well (`node docs/pictures.mjs FOLDER mint`) it takes them in that one,
+and with `styles` as the only word it takes `docs/styles.png`.

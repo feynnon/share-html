@@ -42,9 +42,38 @@ import pathlib,re
 day,night=(dict(re.findall(r"--(\w+):(#[0-9a-f]{6})\b",x)) for x in re.findall(r":host\{(--bg[^}]*)\}",pathlib.Path("ui.js").read_text()))
 def lum(h):return sum(f*(c/12.92 if c<=.04045 else((c+.055)/1.055)**2.4) for f,c in zip((.2126,.7152,.0722),(int(h[i:i+2],16)/255 for i in(1,3,5))))
 def ratio(a,b):a,b=sorted((lum(a),lum(b)));return(b+.05)/(a+.05)
-PAIRS=[("fg","bg",4.5),("fg","soft",4.5),("mut","bg",4.5),("mut","soft",4.5),("bad","bg",4.5),("onacc","acc",4.5),("ink","pin",4.5),("ink","tape",4.5),("edge","bg",3),("focus","bg",3)]
+PAIRS=[("fg","bg",4.5),("fg","soft",4.5),("mut","bg",4.5),("mut","soft",4.5),("bad","bg",4.5),("onacc","acc",4.5),("ink","pin",4.5),("ontape","tape",4.5),("edge","bg",3),("focus","bg",3)]
 low=[f"{n}: {a} on {b} {ratio(c[a],c[b]):.2f}" for n,c in(("day",day),("night",{**day,**night})) for a,b,need in PAIRS if ratio(c[a],c[b])<need]
 assert not low,low
+P
+# Styles: what comes out is always readable, and what isn't is refused with something better.
+python3 - <<'P' && echo "ok   styles" || fail=1
+import itertools,json,pathlib,re,test_dev
+m=test_dev.load()
+PAIRS=[("fg","bg",4.5),("fg","soft",4.5),("mut","bg",4.5),("mut","soft",4.5),("bad","bg",4.5),("onacc","acc",4.5),("ink","pin",4.5),("ontape","tape",4.5),("edge","bg",3),("focus","bg",3),("acc","bg",3)]
+def low(c):return [f"{a} on {b} {m.contrast(c[a],c[b]):.2f}" for a,b,need in PAIRS if m.contrast(c[a],c[b])<need]
+for name,s in m.STYLES.items():
+    out,wrong=m.look(s);assert not wrong,(name,wrong)
+    assert not low(out["day"])+low(out["night"]),(name,low(out["day"]),low(out["night"]))
+# Tapey's look is written down twice: in ui.js and as the style to start from
+day,night=(dict(re.findall(r"--(\w+):(#[0-9a-f]{6})\b",x)) for x in re.findall(r":host\{(--bg[^}]*)\}",pathlib.Path("ui.js").read_text()))
+out=m.look(m.TAPEY)[0];assert out["day"]==day and out["night"]=={**day,**night},(out,day,night)
+assert m.look({})[0]==out
+# any five colours: refused, or readable by day and by night; following the advice leads to a style that works
+C=["#000000","#ffffff","#777777","#ffe08a","#0b2a6b","#d00000","#7cffb2","#fbf6ea"];used=0
+for p,i,a,k in itertools.product(C,repeat=4):
+    s={"paper":p,"ink":i,"accent":a,"mark":k,"pin":a}
+    for _ in range(6):
+        out,wrong=m.look(s)
+        if out:break
+        for w in wrong:
+            hit=re.match(r"(dark\.)?(\w+) .*works is (#\w+)",w);assert hit,(s,w);assert not hit[1],(s,w)
+            s={**s,"paper" if "Change the paper" in w else hit[2]:hit[3]}
+    assert out,(s,wrong);used+=1
+    assert not low(out["day"])+low(out["night"]),(s,low(out["day"]),low(out["night"]))
+bad=m.look({"paper":"red","acent":"#fff","shape":"star","corners":True,"font":"Comic Sans","dark":{"mark":"url(x)","shape":"round"}})[1]
+assert len(bad)==7,bad
+assert m.look([])[1] and m.look({"dark":None})[1]
 P
 KEY=$(cat "$SHARE_CONF/owner-key")
 node_modules/.bin/wrangler dev --local --port $PORT --config "$SHARE_STATE/build/wrangler.json" >"$T/log" 2>&1 & PID=$!

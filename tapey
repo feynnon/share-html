@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tapey: put a local HTML page online, private by default. See README.md."""
-import argparse, base64, contextlib, getpass, hashlib, html, http.client, json, os, pwd, re, secrets, shutil
+import argparse, base64, colorsys, contextlib, getpass, hashlib, html, http.client, json, os, pwd, re, secrets, shutil
 import socket, subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request, webbrowser
 from html.parser import HTMLParser
 from pathlib import Path
@@ -131,7 +131,7 @@ def collect(src: Path):
         files = {}
         for f in sorted(src.rglob("*")):
             rel = f.relative_to(src)
-            if any(p.startswith(".") or p == "node_modules" for p in rel.parts):
+            if any(p.startswith(".") or p == "node_modules" for p in rel.parts) or f.name == STYLE_FILE:
                 continue
             if f.is_symlink():
                 die(f"{rel} is a symlink; publish real files only")
@@ -304,6 +304,163 @@ def stage():
     shutil.rmtree(old, ignore_errors=True)
 
 
+# ---------- a look of one's own ----------
+
+STYLE_FILE = "tapey-style.json"
+TAPEY = {"paper": "#ffffff", "ink": "#2b1a12", "accent": "#2b1a12", "mark": "#ffc233", "pin": "#ff8da5",
+         "dark": {"paper": "#2a2320", "ink": "#f7efea", "accent": "#ffc233"}, "shape": "tape", "corners": 14, "font": "system"}
+STYLES = {
+    "tapey": TAPEY,
+    "ink": {"paper": "#ffffff", "ink": "#111111", "mark": "#dcdcdc", "pin": "#111111", "dark": {"pin": "#f2f2f2", "accent": "#f2f2f2"},
+            "shape": "square", "corners": 3},
+    "mint": {"paper": "#ffffff", "ink": "#10332a", "accent": "#0b6b4a", "mark": "#a5ecc9", "pin": "#5fd3a4",
+             "shape": "round", "corners": 18},
+    "letter": {"paper": "#fbf6ea", "ink": "#2a2118", "accent": "#8c2f1b", "mark": "#f1d58a", "pin": "#e79a86",
+               "shape": "tape", "corners": 6, "font": "serif"},
+    "terminal": {"paper": "#0d1512", "ink": "#d5f5e3", "accent": "#3ddc84", "mark": "#2f9e63", "pin": "#3ddc84",
+                 "shape": "square", "corners": 0, "font": "mono"},
+}
+COLOURS, SHAPES, FONTS = ("paper", "ink", "accent", "mark", "pin"), ("tape", "round", "square"), ("system", "serif", "mono", "page")
+NEUTRALS = {  # Tapey's own, chosen by hand; every other paper and ink get theirs in scheme()
+    ("#ffffff", "#2b1a12"): {"mut": "#75635a", "line": "#ebe2dc", "soft": "#f8f3ef", "edge": "#8f7c72", "focus": "#1f6fe0", "bad": "#b3261e"},
+    ("#2a2320", "#f7efea"): {"mut": "#b9a79e", "line": "#463b36", "soft": "#372e2a", "edge": "#988579", "focus": "#7db4ff", "bad": "#ff9d94"}}
+
+
+def rgb(c):
+    return [int(c[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+def mix(a, b, part):
+    """part: how much of b, from 0 to 1"""
+    return "#" + "".join(f"{round(x + (y - x) * part):02x}" for x, y in zip(rgb(a), rgb(b)))
+
+
+def light(c):
+    return sum(f * (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4) for f, v in zip((.2126, .7152, .0722), (x / 255 for x in rgb(c))))
+
+
+def contrast(a, b):
+    a, b = sorted((light(a), light(b)))
+    return (b + .05) / (a + .05)
+
+
+def nearest(c, good):
+    """The colour closest to c that is good, on its way to black or white."""
+    return next((x for i in range(101) for x in (mix(c, "#000000", i / 100), mix(c, "#ffffff", i / 100)) if good(x)), c)
+
+
+def readable(ink, paper):
+    return min(contrast(ink, paper), contrast(ink, soft(paper, ink)))
+
+
+def soft(paper, ink):
+    return NEUTRALS.get((paper, ink), {}).get("soft") or mix(paper, ink, .04 if light(paper) > .2 else .08)
+
+
+def marked(mark, paper, ink):
+    return contrast(ink, mix(paper, mark, .4))  # .4: a quote under the pointer, see .quote:hover in ui.js
+
+
+def scheme(c, tone):
+    """What ui.js needs, from five colours. tone: ink and paper by day, for what is written on a colour."""
+    paper, ink = c["paper"], c["ink"]
+    on = lambda ground: next(x for x in (*tone, "#ffffff", "#000000") if contrast(x, ground) >= 4.5)
+    under = soft(paper, ink)
+    rest = NEUTRALS.get((paper, ink)) or {
+        "mut": nearest(mix(ink, paper, .35), lambda x: readable(x, paper) >= 4.5 and contrast(x, under) >= 4.5), "line": mix(paper, ink, .13),
+        "soft": under, "edge": nearest(mix(paper, ink, .5), lambda x: contrast(x, paper) >= 3),
+        "focus": nearest("#1f6fe0" if light(paper) > .2 else "#7db4ff", lambda x: contrast(x, paper) >= 3), "bad": nearest("#b3261e" if light(paper) > .2 else "#ff9d94", lambda x: contrast(x, paper) >= 4.5)}
+    return {"bg": paper, "fg": ink, **rest, "acc": c["accent"], "onacc": on(c["accent"]), "tape": c["mark"], "ontape": on(c["mark"]),
+            "pin": c["pin"], "ink": on(c["pin"])}
+
+
+def look(data):
+    """A style file's content as (what ui.js gets, what is wrong with it)."""
+    wrong = []
+
+    def colours(d, where=""):
+        out = {}
+        for k in COLOURS:
+            v = d.get(k)
+            if isinstance(v, str) and re.fullmatch("#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})", v):
+                out[k] = (v if len(v) == 7 else "#" + "".join(x * 2 for x in v[1:])).lower()
+            elif k in d:
+                wrong.append(f"{where}{k} has to be a colour like \"#ffc233\", not {json.dumps(v)}")
+        return out
+
+    if not isinstance(data, dict):
+        return None, ["it has to be an object: { … }"]
+    dark = data.get("dark", {})
+    if dark is not False and not isinstance(dark, dict):
+        wrong.append("dark has to be an object with colours, or false for the same colours day and night")
+        dark = {}
+    for d, known, where in ((data, TAPEY, ""), (dark or {}, COLOURS, "dark.")):
+        wrong += [f"{where}{k} doesn't exist. There are: {', '.join(known)}" for k in d if k not in known]
+    for k, known in (("shape", SHAPES), ("font", FONTS)):
+        if k in data and data[k] not in known:
+            wrong.append(f"{k} has to be one of {', '.join(known)}, not {json.dumps(data[k])}")
+    corners = data.get("corners", TAPEY["corners"])
+    if type(corners) not in (int, float) or not 0 <= corners <= 24:
+        wrong.append(f"corners has to be a number from 0 to 24, not {json.dumps(corners)}")
+
+    given, own = colours(data), colours(dark or {}, "dark.")
+    day = {**TAPEY, "accent": given.get("ink", TAPEY["accent"]), **given}
+    day = {k: day[k] for k in COLOURS}
+    if dark is False or light(day["paper"]) < .2 and "paper" not in own:  # dark by day already
+        night = {**day, **own}
+    else:
+        if (day["paper"], day["ink"]) == (TAPEY["paper"], TAPEY["ink"]):
+            base = {k: TAPEY["dark"][k] for k in ("paper", "ink")}
+        else:
+            hue, _, much = colorsys.rgb_to_hls(*(x / 255 for x in rgb(day["ink"])))
+            tint = lambda l, s: "#" + "".join(f"{round(x * 255):02x}" for x in colorsys.hls_to_rgb(hue, l, min(much, s)))
+            base = {"paper": tint(.14, .2), "ink": tint(.95, .4)}
+        night = {**day, **base, **own}
+        fits = {"accent": lambda x: contrast(x, night["paper"]) >= 3, "mark": lambda x: marked(x, night["paper"], night["ink"]) >= 4.5}
+        for k in ("mark", "accent"):
+            if k not in own:
+                night[k] = nearest(given.get("accent", night["mark"]) if k == "accent" else night[k], fits[k])
+
+    for c, where in ((day, ""), (night, "dark.")) if night != day else ((day, ""),):
+        paper, ink = c["paper"], c["ink"]
+        for k, value, need, what in (("ink", lambda x: readable(x, paper), 4.5, f"hard to read on paper {paper}"),
+                                     ("accent", lambda x: contrast(x, paper), 3, f"hard to see on paper {paper}"),
+                                     ("mark", lambda x: marked(x, paper, ink), 4.5, f"too close to ink {ink}, which is written on it")):
+            if value(c[k]) < need and not (k == "mark" and readable(ink, paper) < 4.5):
+                better = nearest(c[k], lambda x: value(x) >= need)
+                wrong.append(f"{where}{k} {c[k]} is {what}: {value(c[k]):.1f} to 1, it needs {need}."
+                             + (f" The nearest that works is {better}" if value(better) >= need else  # no ink is readable on a medium grey
+                                f" Change the paper; the nearest that works is {nearest(paper, lambda x: max(readable('#000000', x), readable('#ffffff', x)) >= need)}"))
+    if wrong:
+        return None, wrong
+    tone = day["ink"], day["paper"]
+    return {"day": scheme(day, tone), "night": scheme(night, tone), "shape": data.get("shape", TAPEY["shape"]),
+            "corners": corners, "font": data.get("font", TAPEY["font"])}, []
+
+
+def style_of(folder):
+    """The style file for pages in this folder and what it says. The nearest one counts, then the one for all pages."""
+    f = next((f for f in (*(d / STYLE_FILE for d in (folder, *folder.parents)), CONF / STYLE_FILE) if f.is_file()), None)
+    if not f:
+        return None, None
+    try:
+        out, wrong = look(json.loads(f.read_text()))
+    except (OSError, ValueError) as e:
+        out, wrong = None, [f"it can't be read as JSON: {e}"]
+    if wrong:
+        die(f"{f} doesn't work yet:\n" + "\n".join(f"- {w}" for w in wrong))
+    return f, out
+
+
+def dress(page, src):
+    """Remembers the look a page goes online with. Other pages keep theirs."""
+    f, out = style_of(src if src.is_dir() else src.parent)
+    page.pop("style", None)
+    if out:
+        page["style"] = out
+    return f
+
+
 # ---------- Cloudflare ----------
 
 def token():
@@ -371,8 +528,9 @@ def build(pages):
         die(f"over Cloudflare's limit of 20,000 files; remove old pages with `{ME} rm`")
     stage()
     code, listing = "application/javascript+module", json.dumps({s: p["updated"] for s, p in pages.items()})
+    styles = json.dumps({s: p["style"] for s, p in pages.items() if p.get("style")})
     modules = [("worker.js", code, (REPO / "worker.js").read_bytes()),
-               ("pages.js", code, f"export default {listing};\n".encode()),
+               ("pages.js", code, f"export default {listing};\nexport const STYLES = {styles};\n".encode()),
                ("ui.txt", "text/plain", (REPO / "ui.js").read_bytes())]  # .txt: the Worker serves it, it doesn't run it
     texts = {"OWNER_HASH": hashlib.sha256(owner_key().encode()).hexdigest(), "OWNER_NAME": CONFIG["name"], "UI_LANG": CONFIG["lang"],
              "COMMAND": ME}
@@ -544,6 +702,7 @@ def cmd_publish(a):
         now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         pages[slug] = {"title": title, "source": str(src), "entry": entry,
                        "created": old["created"] if old else now, "updated": now}
+        style = dress(pages[slug], src)
         target, backup = SITE / slug, STATE / "previous"
         shutil.rmtree(backup, ignore_errors=True)
         if target.exists():
@@ -571,6 +730,8 @@ def cmd_publish(a):
             sys.exit(f"{e}\nThe page is uploaded, but not checked: {url}\nRun the same command again to finish")
     print(url)
     print(AUDIENCE[access])
+    if style:
+        print(f"look: {style}")
     n = site("GET", "overview")["open"].get(slug, 0)
     if n:
         print(f"{n} open comment{'s' * (n > 1)}: {ME} comments {url}")
@@ -694,6 +855,69 @@ def rule():
 
 def cmd_rule(a):
     print(rule(), end="")
+
+
+def cmd_style(a):
+    folder = Path(a.folder).expanduser().resolve()
+    if not folder.is_dir():
+        die(f"{folder} is no folder")
+    if a.all and not a.name:
+        die(f"--all needs a name: {', '.join(STYLES)}")
+    if a.name:
+        f = (CONF if a.all else folder) / STYLE_FILE
+        if f.exists() and f.read_text() not in map(style_text, STYLES.values()):
+            die(f"{f} is a style somebody has changed. Move it away first, or edit it")
+        f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        write_atomic(f, style_text(STYLES[a.name]), 0o644)
+        print(f"written: {f}")
+    elif not a.apply:
+        print(f"""The buttons, the share dialog and the comments on your pages can look the way you like.
+The page itself is never changed, and people with a read-only link see none of it.
+
+A style is a file named {STYLE_FILE}. It counts for every page in its folder and in the
+folders below; the nearest one wins. {CONF / STYLE_FILE}
+is for all other pages. Everything in it is optional. This is Tapey's own look:
+
+{style_text(TAPEY)}
+paper    ground of the buttons and boxes      ink      text on it
+accent   the filled button                    mark     commented passages and the strip
+pin      the numbers at a passage             dark     the same five at night; false: as by day
+shape    {", ".join(SHAPES):37}corners  0 to 24
+font     {", ".join(FONTS)} (page: the font of the page itself)
+
+Leave out dark and Tapey finds the colours for the night. It also finds the ones in between,
+and it refuses what is hard to read and names the nearest colour that works.
+
+Ready to use or to start from: {", ".join(STYLES)}
+   {ME} style mint              write this one into the current folder (--in FOLDER: another one)
+   {ME} style mint --all        for all pages that have no style nearer to them
+   {ME} style --apply           check, and give it to the pages already online
+Without --apply a page gets its style with its next publish.
+
+For an agent: take the colours from the project (its CSS, brand guide or logo), write the file
+into the project's folder, then run `{ME} style --apply --in FOLDER`. Fix what it names.
+""")
+    f, _ = style_of(folder)
+    print(f"In use here: {f or 'the look of Tapey, no style file'}")
+    if a.apply:
+        with lock():
+            pages, n = load(), 0
+            for p in pages.values():
+                src, before = Path(p["source"]), p.get("style")
+                if src.exists():
+                    try:
+                        dress(p, src)
+                    except SystemExit as e:  # somebody else's file; that page stays as it is
+                        print(f"left as it is: {p['title']}. {e}", file=sys.stderr)
+                n += p.get("style") != before
+            if n:
+                deploy(pages)
+                write_atomic(PAGES, json.dumps(pages, indent=1, ensure_ascii=False))
+        print(f"{n} page{'s' * (n != 1)} online got a new look" + (". Reload to see it" if n else ""))
+
+
+def style_text(style):
+    return json.dumps(style, indent=2) + "\n"
 
 
 def ask(question, default=""):
@@ -892,7 +1116,7 @@ def main():
         die("there are two lists of pages on this computer, in " + " and ".join(str(folders(n)[0]) for n in ("share-html", "tapey"))
             + ".\nMove the one you don't need somewhere else")
     commands = {"ls": cmd_ls, "rm": cmd_rm, "login": cmd_login, "access": cmd_access, "sections": cmd_sections,
-                "comments": cmd_comments, "reply": cmd_reply, "setup": cmd_setup, "rule": cmd_rule}
+                "comments": cmd_comments, "reply": cmd_reply, "style": cmd_style, "setup": cmd_setup, "rule": cmd_rule}
     if len(sys.argv) > 1 and sys.argv[1] in commands:
         p = argparse.ArgumentParser(prog=f"{ME} {sys.argv[1]}")
         if sys.argv[1] in ("rm", "access", "sections", "comments", "reply"):
@@ -916,12 +1140,17 @@ def main():
             p.add_argument("text", nargs="?", help="answer shown under the comment")
             p.add_argument("--done", action="store_true", help="mark the comment as done")
             p.add_argument("--name", default="Agent", help="who answers, e.g. Claude")
+        if sys.argv[1] == "style":
+            p.add_argument("name", nargs="?", choices=list(STYLES), help="write this ready-made style; without it: how styles work")
+            p.add_argument("--in", dest="folder", metavar="FOLDER", default=".", help="the project's folder (default: the current one)")
+            p.add_argument("--all", action="store_true", help="for all pages that have no style nearer to them")
+            p.add_argument("--apply", action="store_true", help="give the styles to the pages already online")
         if sys.argv[1] == "login":
             p.add_argument("--copy", action="store_true", help="copy the login link for another device")
         return commands[sys.argv[1]](p.parse_args(sys.argv[2:]))
     p = argparse.ArgumentParser(prog=ME, description="Put a local HTML page online. Private unless --link.",
                                 epilog=f"Also: {ME} sections <page> | {ME} comments <page> | {ME} reply <page> <id> [text] [--done] | "
-                                       f"{ME} access <page> private|link|feedback | {ME} ls | {ME} rm <page> | {ME} login [--copy] | {ME} setup | {ME} rule")
+                                       f"{ME} access <page> private|link|feedback | {ME} style | {ME} ls | {ME} rm <page> | {ME} login [--copy] | {ME} setup | {ME} rule")
     p.add_argument("--version", action="version", version=f"{ME} {version()}")
     p.add_argument("path", help="HTML file, folder with index.html, PDF or image")
     g = p.add_mutually_exclusive_group()

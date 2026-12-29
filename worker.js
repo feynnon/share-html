@@ -3,7 +3,7 @@
 // comments, live in one Durable Object (SQLite, part of this Worker).
 // OWNER_HASH is the SHA-256 of the owner key; Cloudflare never stores the key.
 import { DurableObject } from "cloudflare:workers";
-import PAGES from "./pages.js"; // written by `tapey` with each publish
+import PAGES, { STYLES } from "./pages.js"; // written by `tapey` with each publish
 import UI from "./ui.txt";
 
 const COOKIE = "__Host-share";
@@ -98,6 +98,7 @@ const sha256 = async (s) =>
 const isOwnerKey = async (key, env) => !!key && (await sha256(key)) === env.OWNER_HASH;
 const cookieKey = (req) => (req.headers.get("Cookie") || "").match(/(?:^|;\s*)__Host-share=([^;]+)/)?.[1];
 const bearerKey = (req) => (req.headers.get("Authorization") || "").match(/^Bearer (.+)$/)?.[1];
+const styleOf = (slug) => (STYLES[slug] ? ` data-style="${encodeURIComponent(JSON.stringify(STYLES[slug]))}"` : "");
 const known = (slug) => typeof slug === "string" && Object.hasOwn(PAGES, slug);
 
 function harden(res, cache) {
@@ -226,7 +227,7 @@ export default {
     page.headers.delete("ETag");
     if (res.status !== 200 || req.headers.has("X-Share-Raw") || (!owner && access !== "feedback")) return page;
     return new HTMLRewriter().onDocument({
-      end(end) { end.append(`<script src="/_ui.js" data-lang="${env.UI_LANG}" data-version="${PAGES[slug]}" data-command="${env.COMMAND}" defer></script>`, { html: true }); },
+      end(end) { end.append(`<script src="/_ui.js" data-lang="${env.UI_LANG}" data-version="${PAGES[slug]}" data-command="${env.COMMAND}"${styleOf(slug)} defer></script>`, { html: true }); },
     }).transform(page);
   },
 };

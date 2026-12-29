@@ -497,6 +497,50 @@ def more(tmp, fake, me, page, url, key):
     ok("two at once, three times: both online, nothing lost", all(c == 0 and f"{s} side" in get(o.split()[0], key)[1] for s, (c, o) in said.items())
        and "third" in get(url)[1] and len(json.loads((me.dir / "state/pages.json").read_text())) == 3, said)
 
+    # ---------- a look of one's own ----------
+    def looks():
+        return {s: p.get("style", {}).get("day", {}).get("tape") for s, p in json.loads((me.dir / "state/pages.json").read_text()).items()}
+    slug, right = url.split("/")[3], said["right"][1].split()[0]
+    ok("no style file: pages carry no style", not any(looks().values()) and "data-style" not in get(url)[1], looks())
+    code, out = me.share("style")
+    ok("tapey style explains itself, for people and agents", code == 0 and all(w in out for w in ("tapey-style.json", "--apply", "mint", "#ffc233", "no style file")), out)
+    project = me.dir / "project/reports"
+    project.mkdir(parents=True)
+    own = project / "own.html"
+    own.write_text("<title>Own</title>own")
+    code, out = me.share("style", "mint", "--in", project.parent)
+    ok("a ready-made style for one project", code == 0 and (project.parent / "tapey-style.json").exists(), out)
+    code, out = me.share(own)
+    mine = out.split()[0]
+    ok("pages in it and below get it, with a readable link in the output", code == 0 and "data-style" in get(mine, key)[1] and "look: " in out
+       and looks()[mine.split("/")[3]] == "#a5ecc9" and "data-style" not in get(url)[1], f"{looks()} {out}")
+    me.share("access", mine, "link")
+    ok("readers get no script and no style", "style" not in get(mine)[1] and get(f"{mine}tapey-style.json")[0] == 404, get(mine)[1])
+    code, out = me.share("style", "letter", "--all", "--apply")
+    ok("one for all pages at once; the project keeps its own", code == 0 and "3 pages online" in out and looks()[slug] == "#f1d58a"
+       and looks()[mine.split("/")[3]] == "#a5ecc9" and "data-style" in get(right, key)[1], f"{looks()} {out}")
+    style = project.parent / "tapey-style.json"
+    style.write_text('{"accent": "#ffe08a", "font": "Comic Sans"}')
+    code, out = me.share(own)
+    ok("a style that doesn't work: says what and what would, nothing changes", code and "it needs 3" in out and "nearest that works is #" in out and "Comic Sans" in out
+       and str(style) in out and "Traceback" not in out and "own" in get(mine)[1] and looks()[mine.split("/")[3]] == "#a5ecc9", out)
+    ok("… and other pages can still be published", me.share(page)[0] == 0)
+    code, out = me.share("style", "--apply")
+    ok("… --apply leaves that page as it is and says so", code == 0 and "left as it is: Own" in out and "0 pages" in out, out)
+    code, out = me.share("style", "ink", "--in", project.parent)
+    ok("a style somebody has changed is not written over", code and "Comic Sans" in style.read_text(), out)
+    style.write_text("{")
+    code, out = me.share("style", "--in", project)
+    ok("broken JSON: a sentence", code and "JSON" in out and "Traceback" not in out, out)
+    style.write_text(json.dumps({"mark": "#7cc4ff"}))
+    code, out = me.share("style", "--apply", "--in", project)
+    ok("one colour is enough", code == 0 and "1 page online" in out and looks()[mine.split("/")[3]] == "#7cc4ff", out)
+    style.unlink()
+    (me.dir / "conf/tapey-style.json").unlink()
+    code, out = me.share("style", "--apply")
+    ok("without the files everything is Tapey's again", code == 0 and not any(looks().values()) and "data-style" not in get(url)[1], f"{looks()} {out}")
+    me.share("rm", mine)
+
     # ---------- the same result as with Wrangler ----------
     zoo = me.dir / "zoo"
     zoo.mkdir()

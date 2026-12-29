@@ -22,10 +22,13 @@ const PAGES = {
     <details id="a"><summary>First title</summary>${para(2)}${para(3)}<details id="b"><summary>Nested title</summary>${para(4)}</details></details>
     <details id="c" open><summary>Open title</summary>${para(5)}</details><details id="d"><summary>Nothing said here</summary>${para(6)}</details><div class="shut">${para(7)}</div><p>The end.</p></main>`,
 };
+PAGES.plain = PAGES.styled = PAGES.odd = PAGES.serif = PAGES.long;
 for (const [name, html] of Object.entries(PAGES)) { mkdirSync(join(T, "state/site", name), { recursive: true }); writeFileSync(join(T, "state/site", name, "index.html"), html); }
 const build = (version) => execFileSync("python3", ["-c", `
 import sys,test_dev;m=test_dev.load()
-m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1];test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v}})`, version], { env, stdio: "inherit" });
+m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1]
+mint,_=m.look(m.STYLES["mint"]);letter,_=m.look(m.STYLES["letter"]);odd={"day":{"bg":"red;} *{display:none","fg":"#123456","evil":"#ffffff"},"shape":"x","corners":"9px","font":"constructor"}
+test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v},"plain":{"updated":v},"styled":{"updated":v,"style":mint},"odd":{"updated":v,"style":odd},"serif":{"updated":v,"style":letter}})`, version], { env, stdio: "inherit" });
 let version = 1; build("1");
 const key = readFileSync(join(T, "conf/owner-key"), "utf8").trim();
 const server = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--port", PORT, "--config", join(T, "state/build/wrangler.json")], { env, stdio: "ignore", detached: true });
@@ -61,7 +64,7 @@ const mark = async (page, id, y) => {
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 
 try {
-  await access("long", "feedback"); await access("inner", "feedback");
+  await access("long", "feedback"); await access("inner", "feedback"); await access("plain", "feedback"); await access("styled", "feedback"); await access("odd", "feedback"); await access("serif", "feedback");
   for (const [engine, type] of [["chromium", chromium], ["webkit", webkit]]) {
     const browser = await type.launch();
     for (const [w, ht] of [[1600, 1000], [1200, 800], [900, 700], [760, 900], [390, 780]]) for (const slug of ["long", "inner"]) {
@@ -104,6 +107,27 @@ try {
       check(`${at}: reading place stays when the comments open`, Math.abs(a.top - b.top) < 60 && b.seen, `${a.top} -> ${b.top}`);
       await page.close();
     }
+
+    // The owner's own look: ours changes, the page doesn't. Whatever isn't a colour, a known shape or a known font is left out.
+    const seen = {};
+    for (const [slug, colorScheme] of [["plain", "light"], ["styled", "light"], ["styled", "dark"], ["odd", "light"], ["serif", "light"]]) {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, colorScheme }); page.on("pageerror", (e) => check("no script error", false, e.message));
+      await page.goto(`${B}/${slug}/`); await button(page, "Comments, 0 open").waitFor(); await mark(page, "p17", 300); await button(page, "Comment").click(); await page.waitForTimeout(400);
+      const n = await box(page), at = await where(page, "p17");
+      seen[`${slug} ${colorScheme}`] = await page.evaluate(() => {
+        const root = document.getElementById("share-ui").shadowRoot, of = (s) => getComputedStyle(root.querySelector(s));
+        return { bg: of(".note").backgroundColor, fg: of(".note").color, main: of(".note .main").backgroundColor, corner: of(".note").borderRadius, font: of(".note").fontFamily, tape: of(".tape").display,
+          lit: [...document.head.querySelectorAll("style")].at(-1).textContent, page: [getComputedStyle(document.body).font, getComputedStyle(document.body).color, document.body.scrollHeight] };
+      });
+      check(`${engine}: ${slug} by ${colorScheme}: the box is next to the passage`, n?.inside && Math.abs(n.top - at.bottom) < 12, JSON.stringify([n, at]));
+      await page.close();
+    }
+    const plain = seen["plain light"], day = seen["styled light"], night = seen["styled dark"], odd = seen["odd light"], serif = seen["serif light"];
+    check(`${engine}: a page takes the look of its style`, day.fg === "rgb(16, 51, 42)" && day.main === "rgb(11, 107, 74)" && day.corner === "18px" && serif.font.includes("Georgia") && day.tape === "none" && day.lit.includes("#a5ecc966"), JSON.stringify(day));
+    check(`${engine}: also by night`, night.bg !== day.bg && night.fg !== day.fg, JSON.stringify(night));
+    check(`${engine}: without a style it is Tapey's`, plain.fg === "rgb(43, 26, 18)" && plain.corner === "14px" && plain.tape === "block" && plain.lit.includes("#ffc23366"), JSON.stringify(plain));
+    check(`${engine}: a style never changes the page itself`, [day, night, odd, serif].every((x) => String(x.page) === String(plain.page)), JSON.stringify([plain.page, day.page]));
+    check(`${engine}: what isn't a colour stays out`, odd.fg === "rgb(18, 52, 86)" && String([odd.bg, odd.corner, odd.font, odd.tape]) === String([plain.bg, plain.corner, plain.font, plain.tape]), JSON.stringify(odd));
 
     const owner = await browser.newContext({ viewport: { width: 1200, height: 800 }, ...(engine === "chromium" && { permissions: ["clipboard-read", "clipboard-write"] }) });
     await access("long", "link");
