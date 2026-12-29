@@ -95,6 +95,7 @@ round corners: its ends are torn. The values are for `--r:1`.
 | comment box | right below the passage, above it if there is no room; Esc closes it and keeps the text |
 | strip | 72 by 17, turned 3° left, half on the box, half off it, on the side of the passage; never over the passage or over words in the box |
 | numbers | a piece of tape at the end of the passage, 17 high, turned 6° left, with the count of comments; the area to hit is 9 larger on each side |
+| number at a closed part | the same tape, right of the title, with an arrow down: so many comments are in there, a click opens it. Only the outermost closed `<details>` has one, and the hidden passages have none |
 | quote in the list | yellow like the passage; grey once the passage is gone from the page |
 | share dialog | three choices, each with who sees what; then the link |
 | new version | loads by itself at the same place, waits while somebody writes, says so for 2.5 seconds |

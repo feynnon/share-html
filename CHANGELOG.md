@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- **Your own look, also for one project:** a small file `tapey-style.json` sets the colours, corners, shape and font of the buttons and comments. `tapey style` explains it to you or your agent, brings four ready-made ones and refuses what is hard to read. Without a file everything stays Tapey's.
+- **Comments in a closed part of the page:** the number at its title has a small arrow, so that you see it opens something.
+
 ## 1.1.0 (2026-12-29)
 
 **share-html is now Tapey.** The command is `tapey`, and a page you put online is a tapey. What you have stays: links, access rights, comments, signed-in devices, your two folders and your Worker `share`.
@@ -17,7 +22,6 @@ Also new:
 - **Comments** open right at the passage and don't move the text. Enter sends, Shift+Enter makes a new line. The Comment button comes back at the selected text after scrolling. Comments inside a closed part of the page show as one number at its title; a click opens it.
 - **New versions** load by themselves in open pages, at the same place.
 - **A look of its own:** commented passages, their numbers and the comment box are held by tape. Colours by day and by night, checked for contrast.
-- **Your own look, also for one project:** a small file `tapey-style.json` sets the colours, corners, shape and font of the buttons and comments. `tapey style` explains it to you or your agent, brings four ready-made ones and refuses what is hard to read. Without a file everything stays Tapey's.
 - `tapey --version`, and `tapey` alone says what to do next.
 
 The first publish after the update uploads every file once more.

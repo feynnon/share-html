@@ -19,7 +19,7 @@ const PAGES = {
   long: `<!doctype html><title>Long</title><meta name="viewport" content="width=device-width"><style>${css}html{scroll-behavior:smooth}nav{position:sticky;top:0;background:#eee;padding:8px}</style><nav>Sticky bar</nav><main><h1>Long page</h1>${body("<details><summary>More</summary><h2>Hidden part</h2><p>Inside.</p></details>" + para(99))}</main>`,
   inner: `<!doctype html><title>Inner</title><meta name="viewport" content="width=device-width"><style>${css}html,body{height:100%;overflow:hidden}main{height:100vh;overflow:auto;box-sizing:border-box}</style><main><h1>Inner scrolling</h1>${body()}</main>`,
   fold: `<!doctype html><title>Fold</title><meta name="viewport" content="width=device-width"><style>${css}.shut{height:0;overflow:hidden}</style><main><h1>Folded</h1>${para(1)}
-    <details id="a"><summary>First title</summary>${para(2)}${para(3)}<details id="b"><summary>Nested title</summary>${para(4)}</details></details>
+    <details id="a"><summary>First title</summary>${para(2)}${para(3)}<details id="b"><summary><h3 style="display:inline">Nested title</h3></summary>${para(4)}</details></details>
     <details id="c" open><summary>Open title</summary>${para(5)}</details><details id="d"><summary>Nothing said here</summary>${para(6)}</details><div class="shut">${para(7)}</div><p>The end.</p></main>`,
 };
 PAGES.plain = PAGES.styled = PAGES.odd = PAGES.serif = PAGES.long;
@@ -205,6 +205,10 @@ try {
     check(`${engine}: hidden comments don't make the page longer`, (await tall()) <= 1, await tall());
     await button(page, "Open this part: 3 comments inside").click(); await page.waitForTimeout(300);
     check(`${engine}: a click opens that part, the numbers go to their passages`, (await numbers()) === "First title: Open comment | Nested title: Open this part: 1 comment inside | Paragraph 1.: Open comment | Paragraph 2.: Open comment | Paragraph 3.: Open comment | Paragraph 5.: Open comment", await numbers());
+    if (engine === "chromium") { // the link button of a heading leaves the number free
+      const pinned = await button(page, "Open this part: 1 comment inside").boundingBox(); await page.locator("#b h3").hover(); const link = await button(page, "Copy link to this section").boundingBox();
+      check("a heading's link button steps aside for the number", link.x >= pinned.x + pinned.width, JSON.stringify([pinned, link]));
+    }
     await page.evaluate(() => { scrollTo(0, 0); }); await page.getByRole("button", { name: "Open comment", exact: true }).nth(2).click(); const had = await box(page);
     await page.evaluate(() => { document.getElementById("a").open = false; }); await page.waitForTimeout(300);
     check(`${engine}: closing the part takes the box and the numbers along`, had && !(await box(page)) && (await numbers()) === shut, `${JSON.stringify(had)} ${await numbers()}`);

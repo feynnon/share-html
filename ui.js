@@ -87,7 +87,7 @@
   const ICON = {
     chat: "M4 5h16v11H9l-5 4z", close: "M6 6l12 12M18 6L6 18", check: "M5 12l5 5L20 7",
     lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", link: "M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.700-5.700L12 7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.700 5.700L12 17",
-    pin: "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+    pin: "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", down: "M5 9l7 7 7-7", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
   };
   const call = async (method, what, body) => {
     const q = method === "GET" ? `?slug=${encodeURIComponent(slug)}&path=${encodeURIComponent(path)}` : "";
@@ -297,7 +297,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
 .tape{position:absolute;width:72px;height:17px;background:var(--tape);opacity:.93;pointer-events:none;rotate:-3deg;clip-path:${torn(95)}}
 .note .card{border:0;border-radius:0;padding:0}.note .card+.card{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
 .pin{position:absolute;isolation:isolate;min-height:0;min-width:24px;height:17px;padding:0 6px;justify-content:center;color:var(--ink);font:650 11px/1 var(--font);rotate:-6deg;filter:drop-shadow(0 0 1px var(--fg))}
-.pin,.pin:hover{background:none}.pin::before{content:"";position:absolute;inset:0;z-index:-1;background:var(--pin);clip-path:${torn(88)}}.pin:hover::before{background:color-mix(in srgb,var(--pin) 70%,#fff)}.pin::after{content:"";position:absolute;inset:-9px}
+.pin svg{width:9px;height:9px;stroke-width:3.5;margin:1px -2px 0 -4px}.pin,.pin:hover{background:none}.pin::before{content:"";position:absolute;inset:0;z-index:-1;background:var(--pin);clip-path:${torn(88)}}.pin:hover::before{background:color-mix(in srgb,var(--pin) 70%,#fff)}.pin::after{content:"";position:absolute;inset:-9px}
 .empty{text-align:center;color:var(--mut);padding:36px 20px}
 @media (max-width:859px){.panel{top:auto;left:0;bottom:var(--keys,0px);width:auto;height:calc(var(--seen,100dvh)*.62);border-width:1px 0 0;border-radius:calc(16px*var(--r)) calc(16px*var(--r)) 0 0}}
 @media (max-width:699px){
@@ -558,7 +558,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
       const l = linesOf(spot), shut = l || id === "draft" ? null : doorOf(spot);
       if (shut) { // one number beside the title for all comments in there
         const known = at.find((p) => p.door === shut.door), { right: end, top, height } = shut.last;
-        if (known) known.n++; else at.push({ x: Math.min(end + 20, right() - 26) - o.left, y: top + (height - 17) / 2 - o.top, n: 1, ids: [], door: shut.door });
+        if (known) known.n++; else at.push({ x: Math.min(end + 20, right() - 40) - o.left, y: top + (height - 17) / 2 - o.top, n: 1, ids: [], door: shut.door });
       }
       if (!l) continue;
       if (spot.nodeType && (panel || on)) frames.push(frame(spot));
@@ -571,7 +571,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     at.forEach((p, i) => {
       const b = pins.children[i] || pins.appendChild(h("button", { type: "button", class: "pin", onclick: ({ currentTarget: b }) => { if (b.door) b.door.open = true; else showThreads(b.ids); } }));
       const label = (p.door ? TEXT.inside : TEXT.thread)(p.n);
-      b.ids = p.ids; b.door = p.door; b.textContent = p.n; b.title = label; b.setAttribute("aria-label", label); b.style.left = `${p.x}px`; b.style.top = `${Math.max(0, p.y)}px`;
+      b.ids = p.ids; b.door = p.door; b.replaceChildren(String(p.n), ...(p.door ? [svg(ICON.down)] : [])); b.title = label; b.setAttribute("aria-label", label); b.style.left = `${p.x}px`; b.style.top = `${Math.max(0, p.y)}px`;
     });
     while (pins.children.length > at.length) pins.lastChild.remove();
     placeBox();
@@ -657,6 +657,8 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     } }, svg(ICON.link)));
     b.style.left = `${Math.max(8, Math.min(r.right + 6, innerWidth - (panel && beside() ? 360 : 0) - 44))}px`;
     b.style.top = `${r.top + r.height / 2 - 16}px`;
+    const inside = [...pins.children].find((p) => p.door?.contains(el))?.getBoundingClientRect(); // the number at a closed title comes first
+    if (inside && Math.abs(inside.top - r.top) < 40 && inside.right + 50 < innerWidth) b.style.left = `${inside.right + 10}px`;
     secBtn.replaceChildren(b);
   });
   // The way from the heading to its button may lead over a gap.
