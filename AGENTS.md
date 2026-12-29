@@ -25,6 +25,8 @@ can read. README.md says what it does and why it stays small.
 | `share` | the command: Python 3.9, standard library only |
 | `worker.js` | runs before every request: who may read; access rights and comments in a Durable Object |
 | `ui.js` | the buttons, the share dialog and the comments, in a shadow root on top of any page |
+| `docs/design.md`, `docs/brand/` | how it looks, moves and speaks: read it before you change `ui.js`; the mark |
+| `docs/pictures.mjs` | the README's pictures, and every state of the interface to look at |
 | `agent-rule.md` | what `share rule` prints for other agents |
 | `test.sh`, `test-cloud.py` | who gets what; the whole way against a stand-in for Cloudflare, compared with Wrangler |
 | `test-browser.mjs` | the page in Chromium and WebKit |

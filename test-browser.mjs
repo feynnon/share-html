@@ -40,7 +40,8 @@ const where = (page, id) => page.evaluate((id) => {
 }, id);
 const box = (page) => page.evaluate(() => {
   const r = document.getElementById("share-ui").shadowRoot.querySelector(".note")?.getBoundingClientRect();
-  return r && { top: r.top, bottom: r.bottom, inside: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth };
+  const s = document.getElementById("share-ui").shadowRoot.querySelector(".tape")?.getBoundingClientRect(); // the strip holds the box to its passage
+  return r && { top: r.top, bottom: r.bottom, strip: s && [s.top, s.bottom], inside: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth };
 });
 const mark = async (page, id, y) => {
   await page.evaluate(([id, y]) => {
@@ -81,6 +82,7 @@ try {
         const b = await where(page, "p17"), n = await box(page);
         check(`${at}, passage ${spot}: the page stays put while commenting`, Math.abs(a.top - b.top) < 1, `${a.top} -> ${b.top}`);
         check(`${at}, passage ${spot}: the box is next to it and covers none of it`, n && n.inside && (Math.abs(n.top - b.bottom) < 12 || Math.abs(n.bottom - b.top) < 12), JSON.stringify([b, n]));
+        check(`${at}, passage ${spot}: the strip sticks to the side next to the passage`, n?.strip && (n.top > b.top ? Math.abs((n.strip[0] + n.strip[1]) / 2 - n.top) < 8 && n.strip[0] > b.bottom - 5 : Math.abs((n.strip[0] + n.strip[1]) / 2 - n.bottom) < 8 && n.strip[1] < b.top + 5), JSON.stringify([b, n]));
         await page.keyboard.type("unsent"); await page.keyboard.press("Escape");
         check(`${at}, passage ${spot}: Esc closes the box`, !(await box(page)));
         // The same with the list of all comments.

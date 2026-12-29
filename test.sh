@@ -36,6 +36,16 @@ P
 [ $? = 0 ] && echo "ok   section links, collect, slug, secret check" || fail=1
 # A text that refers to the table it is part of breaks the whole interface.
 if sed -n '/const TEXT = /,/}\[lang\]/p' ui.js | tail -n +2 | grep -q 'TEXT\.' || ! node --check ui.js; then echo "FAIL ui.js texts"; fail=1; else echo "ok   ui.js texts"; fi
+# Colours by day and by night: text 4.5 to 1, edges with a meaning 3 to 1 (docs/design.md).
+python3 - <<'P' && echo "ok   ui.js colours" || fail=1
+import pathlib,re
+day,night=(dict(re.findall(r"--(\w+):(#[0-9a-f]{6})\b",x)) for x in re.findall(r":host\{(--bg[^}]*)\}",pathlib.Path("ui.js").read_text()))
+def lum(h):return sum(f*(c/12.92 if c<=.04045 else((c+.055)/1.055)**2.4) for f,c in zip((.2126,.7152,.0722),(int(h[i:i+2],16)/255 for i in(1,3,5))))
+def ratio(a,b):a,b=sorted((lum(a),lum(b)));return(b+.05)/(a+.05)
+PAIRS=[("fg","bg",4.5),("fg","soft",4.5),("mut","bg",4.5),("mut","soft",4.5),("bad","bg",4.5),("onacc","acc",4.5),("ink","pin",4.5),("ink","tape",4.5),("edge","bg",3),("focus","bg",3)]
+low=[f"{n}: {a} on {b} {ratio(c[a],c[b]):.2f}" for n,c in(("day",day),("night",{**day,**night})) for a,b,need in PAIRS if ratio(c[a],c[b])<need]
+assert not low,low
+P
 KEY=$(cat "$SHARE_CONF/owner-key")
 node_modules/.bin/wrangler dev --local --port $PORT --config "$SHARE_STATE/build/wrangler.json" >"$T/log" 2>&1 & PID=$!
 for i in $(seq 40); do curl -s -o /dev/null localhost:$PORT/robots.txt && break; sleep .5; done

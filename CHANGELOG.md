@@ -8,6 +8,7 @@
 - **Links to sections:** every heading has its own link. `share sections <page>` lists them.
 - **Comments** open right at the passage and don't move the text. Enter sends, Shift+Enter makes a new line. The Comment button comes back at the selected text after scrolling.
 - **New versions** load by themselves in open pages, at the same place.
+- **A look of its own:** commented passages, their numbers and the comment box are held by tape. Colours by day and by night, checked for contrast.
 - `share --version`, and `share` alone says what to do next.
 
 Updating: your pages, links, access rights and comments stay. The first publish uploads every file once more. If you installed with npm, install again the same way.

@@ -17,11 +17,15 @@ const LOGIN = {
   de: { title: "Private Seite", head: "Diese Seite ist privat oder existiert nicht.", text: "Dieses Gerät ist noch nicht angemeldet. Am Computer des Besitzers geht das mit <code>share login</code>.",
     key: "Schlüssel", go: "Anmelden", bad: "Der Schlüssel stimmt nicht.", ok: "Angemeldet.", okText: "Dieses Gerät öffnet jetzt alle privaten Seiten. Der Tab kann zu." },
 };
+// The mark: two strips of tape make a T (docs/brand/tapey-small.svg).
+const MARK = `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 64 64" ><path fill="#ffc233" d="M62 8L57 13L62 18L57 23L62 28L7 28L2 23L7 18L2 13L7 8Z"/><path fill="#ff6f8f" d="M24 14 28 19 32 14 36 19 40 14V62L36 57 32 62 28 57 24 62Z"/><path fill="#ee4a3a" d="M24 14 28 19 32 14 36 19 40 14V28H24Z"/></svg>`;
 const loginHtml = (lang, t = LOGIN[lang]) => `<!doctype html><html lang="${lang}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${t.title}</title>
-<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:24rem;margin:18vh auto;padding:0 1.25rem}
-h1{font-size:1.25rem}input,button{font:inherit;padding:.6rem .8rem;width:100%;box-sizing:border-box;margin-top:.6rem;border-radius:8px;border:1px solid #8888}
-button{cursor:pointer}#m{color:#c33}</style>
+<link rel="icon" href="data:image/svg+xml,${encodeURIComponent(MARK)}">
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:24rem;margin:16vh auto;padding:0 1.25rem;background:light-dark(#fff,#2a2320);color:light-dark(#2b1a12,#f7efea)}body>svg{width:56px;height:56px;margin-left:-3px}
+h1{font-size:1.25rem}input,button{font:inherit;padding:.6rem .8rem;width:100%;box-sizing:border-box;margin-top:.6rem;border-radius:8px;border:1px solid light-dark(#8f7c72,#988579)}
+button{cursor:pointer;border:0;background:light-dark(#2b1a12,#ffc233);color:light-dark(#fff,#2b1a12);font-weight:600}#m{color:light-dark(#b3261e,#ff9d94)}</style>
+${MARK}
 <h1>${t.head}</h1><p>${t.text}</p>
 <form id="f"><input name="username" autocomplete="username" value="share" hidden>
 <input id="k" type="password" autocomplete="current-password" placeholder="${t.key}" aria-label="${t.key}" required>

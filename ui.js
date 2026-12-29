@@ -6,6 +6,7 @@
   window.__share = true;
 
   const wanted = document.currentScript?.dataset.lang, version = document.currentScript?.dataset.version || "";
+  const command = document.currentScript?.dataset.command || "share"; // what the owner types: share or tapey
   const lang = (wanted && wanted !== "auto" ? wanted : navigator.language || "en").startsWith("de") ? "de" : "en";
   const TEXT = {
     en: {
@@ -18,7 +19,7 @@
       close: "Close", write: "Write a comment", comment: "Comment", whole: "Comment on the whole page",
       none: "No open comments yet. Select a passage in the text to comment on it.",
       showDone: (n) => `Show ${n} done`, hideDone: (n) => `Hide ${n} done`,
-      task: (u) => `Please work through the open comments on this page: ${u}\nRead them with: share comments ${u}`,
+      task: (u) => `Please work through the open comments on this page: ${u}\nRead them with: ${command} comments ${u}`,
       pasted: "Copied, now paste it in the chat", copyTask: "Copy the task for your agent",
       onlyMe: "Only me", onlyMeHint: "Only your signed-in devices", link: "Anyone with the link: read", linkHint: "They don't see your comments",
       feedback: "Anyone with the link: comment", feedbackHint: "They also see all comments so far",
@@ -37,7 +38,7 @@
       close: "Schließen", write: "Kommentar schreiben", comment: "Kommentieren", whole: "Kommentar zur ganzen Seite",
       none: "Noch keine offenen Kommentare. Markiere eine Stelle im Text, um sie zu kommentieren.",
       showDone: (n) => `${n} erledigt anzeigen`, hideDone: (n) => `${n} erledigt ausblenden`,
-      task: (u) => `Bitte arbeite die offenen Kommentare auf dieser Seite ab: ${u}\nLesen mit: share comments ${u}`,
+      task: (u) => `Bitte arbeite die offenen Kommentare auf dieser Seite ab: ${u}\nLesen mit: ${command} comments ${u}`,
       pasted: "Kopiert, jetzt im Chat einfügen", copyTask: "Auftrag für den Agent kopieren",
       onlyMe: "Nur ich", onlyMeHint: "Nur deine angemeldeten Geräte", link: "Alle mit dem Link: lesen", linkHint: "Deine Kommentare sehen sie nicht",
       feedback: "Alle mit dem Link: kommentieren", feedbackHint: "Sie sehen auch alle bisherigen Kommentare",
@@ -240,19 +241,21 @@
   const sectionHere = () => [...document.body.querySelectorAll(HEADS)].filter((el) => el.offsetParent && nameOf(el) && sectionId(el) && el.getBoundingClientRect().top < innerHeight * 0.4).at(-1);
 
   // ---------- shell ----------
+  // A strip of tape, torn off at both ends; `to` is how deep the teeth go, in percent from the left.
+  const torn = (to) => `polygon(${[0, 1, 2, 3, 4, 5, 6].map((i) => `${i % 2 ? to : 100}% ${i * 16.67}%`)},${[6, 5, 4, 3, 2, 1, 0].map((i) => `${i % 2 ? 100 - to : 0}% ${i * 16.67}%`)})`;
   const host = h("div", { id: "share-ui" });
   host.style.cssText = "all:initial;position:absolute;top:0;left:0;width:0;height:0;z-index:2147483647";
   const root = host.attachShadow({ mode: "open" });
   root.append(h("style", { textContent: `
-:host{--bg:#fff;--fg:#1c1b19;--mut:#6c6a64;--line:#e4e2dc;--soft:#f5f4f0;--acc:#1c1b19;--onacc:#fff;--mark:#e0a800;--bad:#b3261e;--sh:0 1px 2px #0001,0 8px 28px #0002}
-@media (prefers-color-scheme:dark){:host{--bg:#262624;--fg:#f3f1ea;--mut:#a9a69c;--line:#3d3c38;--soft:#30302d;--acc:#f3f1ea;--onacc:#1c1b19;--bad:#ff9d94;--sh:0 1px 2px #0006,0 8px 28px #0008}}
+:host{--bg:#ffffff;--fg:#2b1a12;--mut:#75635a;--line:#ebe2dc;--soft:#f8f3ef;--edge:#8f7c72;--acc:#2b1a12;--onacc:#ffffff;--tape:#ffc233;--pin:#ff8da5;--ink:#2b1a12;--focus:#1f6fe0;--bad:#b3261e;--sh:0 1px 2px #0001,0 8px 28px #0002}
+@media (prefers-color-scheme:dark){:host{--bg:#2a2320;--fg:#f7efea;--mut:#b9a79e;--line:#463b36;--soft:#372e2a;--edge:#988579;--acc:#ffc233;--onacc:#2b1a12;--focus:#7db4ff;--bad:#ff9d94;--sh:0 1px 2px #0006,0 8px 28px #0008}}
 @media print{:host{display:none}}
 *{box-sizing:border-box}
 .bar,.pop,.panel,.sel,.sec,.note,.tip{position:fixed;font:14px/1.45 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);border:1px solid var(--line);box-shadow:var(--sh)}
 button,textarea,input{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:0;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;gap:7px;min-height:34px}
 button:hover{background:var(--soft)} button:disabled{opacity:.45;cursor:default}
-button:focus-visible,textarea:focus-visible,input:focus-visible,.card:focus-visible{outline:2px solid #3b82f6;outline-offset:1px}
+button:focus-visible,textarea:focus-visible,input:focus-visible,.card:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
 .main{background:var(--acc);color:var(--onacc);font-weight:550}.main:hover{background:var(--acc);opacity:.88}
 kbd{display:inline-flex;align-items:center;justify-content:center;height:18px;min-width:18px;padding:0 4px;border-radius:4px;border:1px solid var(--line);color:var(--mut);font:500 11px/1 system-ui,-apple-system,sans-serif;white-space:nowrap}
 .main kbd{border:0;background:color-mix(in srgb,var(--onacc) 24%,transparent);color:inherit}
@@ -269,22 +272,23 @@ h2{font-size:15px;font-weight:600;margin:0}
 .head{display:flex;align-items:center;gap:4px;padding:12px 10px 10px 16px;border-bottom:1px solid var(--line)}.head h2{flex:1}
 .list{overflow:auto;flex:1;padding:12px;display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain}
 .foot{padding:10px 12px;border-top:1px solid var(--line);display:flex;gap:8px}.foot button{flex:1;justify-content:center;border:1px solid var(--line)}
-.card{border:1px solid var(--line);border-radius:12px;padding:12px}.card.act{border-color:var(--mark)}
-.quote{display:block;width:100%;text-align:left;border-left:3px solid var(--mark);border-radius:0 6px 6px 0;padding:3px 8px;margin-bottom:8px;min-height:0;color:var(--mut);font-size:13px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
-.quote.gone{border-color:var(--line)}
+.card{border:1px solid var(--line);border-radius:12px;padding:12px}.card.act{border-color:var(--acc)}
+.quote{display:block;width:100%;text-align:left;border-radius:2px;background:color-mix(in srgb,var(--tape) 32%,var(--bg));padding:3px 8px;margin-bottom:8px;min-height:0;font-size:13px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.quote:hover{background:color-mix(in srgb,var(--tape) 45%,var(--bg))}.quote.gone{background:var(--soft);color:var(--mut)}
 .who{display:flex;gap:6px;align-items:baseline;font-size:13px}.who b{font-weight:600;font-size:14px;overflow-wrap:anywhere}
 .text{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}.reply{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .acts{display:flex;gap:2px;margin:8px -6px -4px;color:var(--mut)}.acts button{padding:4px 8px;font-size:13px}
-textarea,input{width:100%;border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:9px 10px;resize:vertical;font-size:16px}
-@media (min-width:700px){textarea,input{font-size:14px}}
+textarea,input{width:100%;border:1px solid var(--edge);border-radius:9px;background:var(--bg);padding:9px 10px;resize:vertical;font-size:16px}
+::placeholder{color:var(--mut);opacity:1}@media (min-width:700px){textarea,input{font-size:14px}}
 textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;gap:8px}.err{color:var(--bad);font-size:13px}.err:empty{display:none}
 .sel{border-radius:10px;padding:3px}.sec{padding:0;border-radius:9px;transition:opacity .12s}.sec button{padding:5px 8px;min-height:30px;color:var(--mut)}.sec button:hover{color:var(--fg)}
 .here{width:100%;justify-content:center;border:1px solid var(--line);margin-top:8px}.here span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tip{left:50%;top:16px;transform:translateX(-50%);border-radius:12px;padding:6px 6px 6px 14px;display:flex;align-items:center;gap:8px}
-.box{position:absolute;pointer-events:none;border:2px solid var(--mark);border-radius:6px;background:#e0a80018}
-.note{position:absolute;width:min(320px,calc(100vw - 20px));max-height:min(420px,calc(var(--seen,100vh) - 24px));overflow:auto;overscroll-behavior:contain;border-radius:14px;padding:12px}
+.box{position:absolute;pointer-events:none;border:3px solid var(--tape);border-radius:3px;background:#ffc23318}
+.note{position:absolute;width:min(320px,calc(100vw - 20px));max-height:min(420px,calc(var(--seen,100vh) - 24px));overflow:auto;overscroll-behavior:contain;border-radius:14px;padding:16px 12px}
+.tape{position:absolute;width:72px;height:17px;background:var(--tape);opacity:.93;pointer-events:none;rotate:-3deg;clip-path:${torn(95)}}
 .note .card{border:0;border-radius:0;padding:0}.note .card+.card{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
-.pin{position:absolute;min-height:0;min-width:18px;height:18px;padding:0 4px;justify-content:center;border-radius:9px 9px 9px 2px;background:var(--mark);color:#1c1b19;font:600 11px/1 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1.5px var(--bg)}
-.pin:hover{background:var(--mark)}.pin::after{content:"";position:absolute;inset:-9px}
+.pin{position:absolute;isolation:isolate;min-height:0;min-width:24px;height:17px;padding:0 6px;justify-content:center;color:var(--ink);font:650 11px/1 system-ui,-apple-system,sans-serif;rotate:-6deg;filter:drop-shadow(0 0 1px var(--fg))}
+.pin,.pin:hover{background:none}.pin::before{content:"";position:absolute;inset:0;z-index:-1;background:var(--pin);clip-path:${torn(88)}}.pin:hover::before{background:color-mix(in srgb,var(--pin) 70%,#fff)}.pin::after{content:"";position:absolute;inset:-9px}
 .empty{text-align:center;color:var(--mut);padding:36px 20px}
 @media (max-width:859px){.panel{top:auto;left:0;bottom:var(--keys,0px);width:auto;height:calc(var(--seen,100dvh)*.62);border-width:1px 0 0;border-radius:16px 16px 0 0}}
 @media (max-width:699px){
@@ -293,7 +297,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   const layer = h("div"), boxes = h("div"), selBtn = h("div"), secBtn = h("div"), pins = h("div"), note = h("div");
   root.append(boxes, pins, secBtn, note, layer, selBtn);
   document.documentElement.append(host);
-  const marks = h("style", { textContent: "::highlight(share-all){background:#f5c84266}::highlight(share-active){background:#f5b800;color:#1c1b19}" });
+  const marks = h("style", { textContent: "::highlight(share-all){background:#ffc23366}::highlight(share-active){background:#ffc233;color:#2b1a12}" });
   document.head.append(marks);
 
   // ---------- actions ----------
@@ -363,7 +367,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   };
   // ---------- the box at the passage: the page stays where it is ----------
   const openBox = (content) => {
-    note.replaceChildren(h("div", { class: "note", role: "dialog", "aria-label": TEXT.comment }, content));
+    note.replaceChildren(h("div", { class: "note", role: "dialog", "aria-label": TEXT.comment }, content), h("i", { class: "tape" })); // the strip holds the box to its passage
     resized.observe(note.firstChild); makeRoom(); placeBox(true);
   };
   const closeBox = () => {
@@ -555,6 +559,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     }
     const o = host.getBoundingClientRect(), y = { below: last.bottom + gap, above: first.top - tall - gap, over: first.top + box.dy }[box.side];
     el.style.left = `${Math.max(10, Math.min(last.right - 60, right() - el.offsetWidth - 10)) - o.left}px`; el.style.top = `${y - o.top}px`;
+    const strip = note.lastChild.style; strip.left = `${parseFloat(el.style.left) + 20}px`; strip.top = `${y - o.top + (box.side === "above" ? tall - 2 : 0) - 7}px`;
   };
   const frame = (el) => { const r = el.getBoundingClientRect(), o = host.getBoundingClientRect(); return h("div", { class: "box", style: `left:${r.left - 3 - o.left}px;top:${r.top - 3 - o.top}px;width:${r.width + 6}px;height:${r.height + 6}px` }); };
   let placing = 0;
