@@ -14,7 +14,7 @@ Also new:
 - **`tapey setup`** explains each step, asks again after a typo, tells you what the name in your links means, and asks once for all your agents. If it stopped halfway, run it again and it goes on. Errors from Cloudflare are one sentence.
 - **If publishing fails** at any point, the version before stays online completely. Busy servers and short dropouts are tried again by themselves, and Tapey waits until a new address works on all of Cloudflare's servers.
 - **Links to sections:** every heading has its own link. `tapey sections <page>` lists them.
-- **Comments** open right at the passage and don't move the text. Enter sends, Shift+Enter makes a new line. The Comment button comes back at the selected text after scrolling.
+- **Comments** open right at the passage and don't move the text. Enter sends, Shift+Enter makes a new line. The Comment button comes back at the selected text after scrolling. Comments inside a closed part of the page show as one number at its title; a click opens it.
 - **New versions** load by themselves in open pages, at the same place.
 - **A look of its own:** commented passages, their numbers and the comment box are held by tape. Colours by day and by night, checked for contrast.
 - `tapey --version`, and `tapey` alone says what to do next.

@@ -25,7 +25,7 @@
       feedback: "Anyone with the link: comment", feedbackHint: "They also see all comments so far",
       share: "Share", shareTitle: "Share this page", who: "Who can open this page?", linkCopied: "Link copied", copyLink: "Copy link",
       reload: "Load new version", updated: "Updated to the new version", open: (n) => `Comments, ${n} open`, click: "Click an image or element",
-      thread: (n) => (n > 1 ? `Open comment with ${n - 1} ${n > 2 ? "replies" : "reply"}` : "Open comment"),
+      thread: (n) => (n > 1 ? `Open comment with ${n - 1} ${n > 2 ? "replies" : "reply"}` : "Open comment"), inside: (n) => `Open this part: ${n} ${n > 1 ? "comments" : "comment"} inside`,
       section: "Copy link to this section", here: (t) => `Copy link to “${t}”`,
     },
     de: {
@@ -44,7 +44,7 @@
       feedback: "Alle mit dem Link: kommentieren", feedbackHint: "Sie sehen auch alle bisherigen Kommentare",
       share: "Teilen", shareTitle: "Seite teilen", who: "Wer darf die Seite öffnen?", linkCopied: "Link kopiert", copyLink: "Link kopieren",
       reload: "Neue Version laden", updated: "Neue Version geladen", open: (n) => `Kommentare, ${n} offen`, click: "Klicke auf ein Bild oder Element",
-      thread: (n) => (n > 1 ? `Kommentar mit ${n - 1} ${n > 2 ? "Antworten" : "Antwort"} öffnen` : "Kommentar öffnen"),
+      thread: (n) => (n > 1 ? `Kommentar mit ${n - 1} ${n > 2 ? "Antworten" : "Antwort"} öffnen` : "Kommentar öffnen"), inside: (n) => `Aufklappen: ${n} ${n > 1 ? "Kommentare" : "Kommentar"} darin`,
       section: "Link zu diesem Abschnitt kopieren", here: (t) => `Link zu „${t}“ kopieren`,
     },
   }[lang];
@@ -514,15 +514,28 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     if (window.Highlight && CSS.highlights) { CSS.highlights.set("share-all", new Highlight(...all)); CSS.highlights.set("share-active", new Highlight(...lit)); }
     place();
   };
+  const elementOf = (spot) => (spot.nodeType ? spot : spot.endContainer.parentElement);
+  const visible = (el) => el.checkVisibility?.({ visibilityProperty: true }) ?? true; // what is in a closed <details> still has a size and a place
   // First and last line of a passage; nothing if it is hidden or scrolled out of an area of the page.
   const linesOf = (spot) => {
+    if (!visible(elementOf(spot))) return null;
     const all = (spot.nodeType ? [spot.getBoundingClientRect()] : [...spot.getClientRects()]).filter((r) => r.width && r.height), last = all.at(-1);
     if (!last) return null;
     for (let el = (spot.nodeType ? spot : spot.endContainer).parentElement; el && el !== document.body; el = el.parentElement) {
       if (getComputedStyle(el).overflowY === "visible") continue;
-      const r = el.getBoundingClientRect(); if (last.bottom < r.top || last.top > r.bottom) return null;
+      const r = el.getBoundingClientRect(); if (last.bottom <= r.top || last.top >= r.bottom) return null;
     }
     return { first: all[0], last };
+  };
+  // The outermost closed <details> around a hidden passage, and where its title ends.
+  const doorOf = (spot) => {
+    let door = null;
+    for (let d = elementOf(spot).closest("details"); d; d = d.parentElement?.closest("details")) if (!d.open) door = d;
+    const title = door?.querySelector(":scope > summary"); if (!title || !visible(title)) return null;
+    const walk = document.createTreeWalker(title, NodeFilter.SHOW_TEXT); let text = null;
+    for (let n; (n = walk.nextNode());) if (n.data.trim() && visible(n.parentElement)) text = n;
+    const words = document.createRange(); words.selectNodeContents(text || title);
+    const l = linesOf(words); return l && { door, last: l.last };
   };
   const right = () => document.documentElement.clientWidth - (panel && beside() ? 360 : 0);
   // Pins and frames sit in the document itself, so they scroll along with the text.
@@ -530,24 +543,31 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     if (picking) return;
     const o = host.getBoundingClientRect(), frames = [], at = [];
     for (const { id, spot, on, n } of spots) {
-      const l = linesOf(spot); if (!l) continue;
+      const l = linesOf(spot), shut = l || id === "draft" ? null : doorOf(spot);
+      if (shut) { // one number beside the title for all comments in there
+        const known = at.find((p) => p.door === shut.door), { right: end, top, height } = shut.last;
+        if (known) known.n++; else at.push({ x: Math.min(end + 20, right() - 26) - o.left, y: top + (height - 17) / 2 - o.top, n: 1, ids: [], door: shut.door });
+      }
+      if (!l) continue;
       if (spot.nodeType && (panel || on)) frames.push(frame(spot));
       if (id === "draft") continue;
       const x = Math.min(l.last.right - (spot.nodeType ? 14 : 5), right() - 22) - o.left, y = l.last.top - 12 - o.top;
-      const same = at.find((p) => Math.abs(p.x - x) < 16 && Math.abs(p.y - y) < 16);
+      const same = at.find((p) => !p.door && Math.abs(p.x - x) < 16 && Math.abs(p.y - y) < 16);
       if (same) { same.ids.push(id); same.n += n; } else at.push({ x, y, n, ids: [id] });
     }
     boxes.replaceChildren(...frames);
     at.forEach((p, i) => {
-      const b = pins.children[i] || pins.appendChild(h("button", { type: "button", class: "pin", onclick: (e) => showThreads(e.currentTarget.ids) }));
-      b.ids = p.ids; b.textContent = p.n; b.title = TEXT.thread(p.n); b.setAttribute("aria-label", TEXT.thread(p.n)); b.style.left = `${p.x}px`; b.style.top = `${Math.max(0, p.y)}px`;
+      const b = pins.children[i] || pins.appendChild(h("button", { type: "button", class: "pin", onclick: ({ currentTarget: b }) => { if (b.door) b.door.open = true; else showThreads(b.ids); } }));
+      const label = (p.door ? TEXT.inside : TEXT.thread)(p.n);
+      b.ids = p.ids; b.door = p.door; b.textContent = p.n; b.title = label; b.setAttribute("aria-label", label); b.style.left = `${p.x}px`; b.style.top = `${Math.max(0, p.y)}px`;
     });
     while (pins.children.length > at.length) pins.lastChild.remove();
     placeBox();
   };
   // Below the passage if there is room, else above it. Only if neither fits (a phone with its keyboard open) the page moves, just far enough.
   const placeBox = (fresh) => {
-    const el = note.firstChild, l = el && target && linesOf(target); if (!l) return;
+    const el = note.firstChild, l = el && target && linesOf(target);
+    if (!l) { if (el && target && !visible(elementOf(target)) && !busy()) closeBox(); return; } // its part of the page was closed
     const v = visualViewport, top = v?.offsetTop || 0, bottom = top + (v?.height || innerHeight), tall = el.offsetHeight, gap = 8;
     let { first, last } = l;
     if (fresh) {
@@ -564,6 +584,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   const frame = (el) => { const r = el.getBoundingClientRect(), o = host.getBoundingClientRect(); return h("div", { class: "box", style: `left:${r.left - 3 - o.left}px;top:${r.top - 3 - o.top}px;width:${r.width + 6}px;height:${r.height + 6}px` }); };
   let placing = 0;
   const placeSoon = () => { cancelAnimationFrame(placing); placing = requestAnimationFrame(place); };
+  document.addEventListener("toggle", placeSoon, true); // <details> opened or closed
   const resized = new ResizeObserver(placeSoon); resized.observe(document.body); // charts, <details>, late images
 
   // ---------- page events ----------
@@ -599,7 +620,7 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
     // A click on a lit passage opens its comment.
     const t = readText();
     const hit = threads().filter((x) => { if (x.resolved || !x.anchor?.quote) return false; const r = locate(x.anchor, t);
-      return r && [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom); });
+      return r && linesOf(r) && [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom); });
     if (hit.length && String(was) !== String(hit.map((x) => x.id))) showThreads(hit.map((x) => x.id));
   }, true);
   document.addEventListener("keydown", (e) => {

@@ -18,11 +18,14 @@ const css = "body{margin:0;font:18px/1.6 Georgia,serif}main{max-width:900px;marg
 const PAGES = {
   long: `<!doctype html><title>Long</title><meta name="viewport" content="width=device-width"><style>${css}html{scroll-behavior:smooth}nav{position:sticky;top:0;background:#eee;padding:8px}</style><nav>Sticky bar</nav><main><h1>Long page</h1>${body("<details><summary>More</summary><h2>Hidden part</h2><p>Inside.</p></details>" + para(99))}</main>`,
   inner: `<!doctype html><title>Inner</title><meta name="viewport" content="width=device-width"><style>${css}html,body{height:100%;overflow:hidden}main{height:100vh;overflow:auto;box-sizing:border-box}</style><main><h1>Inner scrolling</h1>${body()}</main>`,
+  fold: `<!doctype html><title>Fold</title><meta name="viewport" content="width=device-width"><style>${css}.shut{height:0;overflow:hidden}</style><main><h1>Folded</h1>${para(1)}
+    <details id="a"><summary>First title</summary>${para(2)}${para(3)}<details id="b"><summary>Nested title</summary>${para(4)}</details></details>
+    <details id="c" open><summary>Open title</summary>${para(5)}</details><details id="d"><summary>Nothing said here</summary>${para(6)}</details><div class="shut">${para(7)}</div><p>The end.</p></main>`,
 };
 for (const [name, html] of Object.entries(PAGES)) { mkdirSync(join(T, "state/site", name), { recursive: true }); writeFileSync(join(T, "state/site", name, "index.html"), html); }
 const build = (version) => execFileSync("python3", ["-c", `
 import sys,test_dev;m=test_dev.load()
-m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1];test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v}})`, version], { env, stdio: "inherit" });
+m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1];test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v}})`, version], { env, stdio: "inherit" });
 let version = 1; build("1");
 const key = readFileSync(join(T, "conf/owner-key"), "utf8").trim();
 const server = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--port", PORT, "--config", join(T, "state/build/wrangler.json")], { env, stdio: "ignore", detached: true });
@@ -165,6 +168,23 @@ try {
       await page.keyboard.press("Escape");
     }
     await pin.click(); await button(page, "Done").click(); await pin.waitFor({ state: "detached" });
+
+    // Comments in closed parts of the page: one number at the title instead of numbers all over the empty space.
+    const post = (quote) => fetch(`${B}/_api/comments`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: JSON.stringify({ slug: "fold", path: "", name: engine, body: "Hm", anchor: { quote } }) }).then((r) => r.json());
+    const said = []; for (const quote of ["Paragraph 1.", "First title", "end2.", "end3.", "end4.", "end5.", "end7."]) said.push(await post(quote));
+    await page.goto(`${B}/fold/`); await button(page, "Comments, 7 open").waitFor(); await page.waitForTimeout(300);
+    const numbers = () => page.evaluate(() => [...document.getElementById("share-ui").shadowRoot.querySelectorAll(".pin")].map((p) => { const b = p.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+      const near = [...document.querySelectorAll("summary,p")].filter((e) => e.checkVisibility() && !e.closest(".shut")).find((e) => { const r = e.getBoundingClientRect(); return x >= r.left - 5 && x <= r.right + 30 && y >= r.top - 12 && y <= r.bottom + 5; });
+      return `${near?.textContent.trim().slice(0, 12)}: ${p.getAttribute("aria-label")}`; }).sort().join(" | "));
+    const shut = await numbers(), tall = () => page.evaluate(() => document.documentElement.scrollHeight - Math.max(innerHeight, Math.ceil(document.querySelector("main").getBoundingClientRect().bottom + scrollY)));
+    check(`${engine}: numbers only where something is to be seen`, shut === "First title: Open comment | First title: Open this part: 3 comments inside | Paragraph 1.: Open comment | Paragraph 5.: Open comment", shut);
+    check(`${engine}: hidden comments don't make the page longer`, (await tall()) <= 1, await tall());
+    await button(page, "Open this part: 3 comments inside").click(); await page.waitForTimeout(300);
+    check(`${engine}: a click opens that part, the numbers go to their passages`, (await numbers()) === "First title: Open comment | Nested title: Open this part: 1 comment inside | Paragraph 1.: Open comment | Paragraph 2.: Open comment | Paragraph 3.: Open comment | Paragraph 5.: Open comment", await numbers());
+    await page.evaluate(() => { scrollTo(0, 0); }); await page.getByRole("button", { name: "Open comment", exact: true }).nth(2).click(); const had = await box(page);
+    await page.evaluate(() => { document.getElementById("a").open = false; }); await page.waitForTimeout(300);
+    check(`${engine}: closing the part takes the box and the numbers along`, had && !(await box(page)) && (await numbers()) === shut, `${JSON.stringify(had)} ${await numbers()}`);
+    for (const { id } of said) await fetch(`${B}/_api/comments/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${key}` } });
 
     // A new version arrives while the page is open: it loads by itself, the text stays in place.
     for (const slug of ["long", "inner"]) {
