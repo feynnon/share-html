@@ -100,6 +100,9 @@ has(){ if grep -q "$2" <<<"$3"; then echo "ok   $1"; else echo "FAIL $1: $3"; fa
 hasnt(){ if grep -q "$2" <<<"$3"; then echo "FAIL $1: $3"; fail=1; else echo "ok   $1"; fi; }
 hasnt "reader gets no script" "<script" "$(curl -s $B/link-b/)"
 has "reader gets section links" '<h2 id="teil-eins">Teil eins' "$(curl -s $B/link-b/)"
+M=$(sed 's/<svg [^>]*>//' docs/brand/tapey-small.svg)
+grep -qF "$M" worker.js && curl -s $B/priv-a/ | grep -qF "$M" && echo "ok   sign-in page has the mark" || { echo "FAIL sign-in page has the mark"; fail=1; }
+hasnt "no mark on somebody's page" "$M" "$(curl -s -H "$C" $B/priv-a/; curl -s $B/_ui.js)"
 has "feedback guest gets the buttons" _ui.js "$(curl -s $B/feed-d/)"
 has "owner gets the buttons" _ui.js "$(curl -s -H "$C" $B/priv-a/)"
 hasnt "raw has no buttons" _ui.js "$(curl -s -H "$C" -H 'X-Share-Raw: 1' $B/priv-a/)"

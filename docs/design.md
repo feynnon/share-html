@@ -126,23 +126,25 @@ no exclamation marks. A button says what it does and keeps its name.
 
 ## The mark
 
-Two strips of tape make a T, and where they lie on each other the colour is denser:
-yellow `#ffc233`, pink `#ff6f8f`, both `#ee4a3a`.
+Tapey: a strip of tape that looks at you. Yellow `#ffc233`, eyes and mouth `#2b1a12`. The
+name sounds like somebody's, so he has a face.
 
 | File in [`brand/`](brand/) | For |
 |---|---|
-| `tapey.svg` | 33 points and more |
-| `tapey-small.svg` | up to 32: straight, on whole pixels at 16, two teeth instead of four; browser tab, sign-in page |
-| `tapey-word.svg` | the wordmark, at least 24 high; the README, once the repository has the new name |
+| `tapey.svg` | 33 points and more: turned 7° left, with a light in the eyes |
+| `tapey-small.svg` | up to 32: straight, larger eyes, two teeth instead of five; browser tab, sign-in page, a project's icon in an editor |
+| `tapey-word.svg` | the wordmark, at least 24 high; the README |
 | `tapey-tile.svg`, `tapey-tile-512.png` | where a square is needed, on sky `#dcebf8` |
 | `social.svg`, `social.png` | the picture GitHub shows for a link, 1280 by 640 |
 
-- Leave half a strip's width free on every side.
-- Works on light and dark grounds as it is. Not on yellow, pink or red.
-- Never turned, outlined, in one colour, with a shadow, or with a face.
+- Leave half his height free on every side.
+- Works on light and dark grounds as he is. Not on yellow or orange.
+- One face. He is no messenger: no sad Tapey at an error, no waving, no speech bubble.
+- Never outlined, in one colour, with a shadow, with arms or legs, or moving.
+- Still not on somebody's page: the tape there has no face.
 
-✓ the T alone in a browser tab
-✗ T and wordmark next to each other: that says "T tapey"
+✓ Tapey alone in a browser tab
+✗ a Tapey at the end of every heading
 
 ## Pictures
 
