@@ -157,6 +157,13 @@ try {
       getSelection().removeAllRanges(); getSelection().addRange(r); document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })); });
     await button(page, "Comment").click(); await text.fill("Here"); await page.keyboard.press("Enter"); await pin.waitFor();
     check(`${engine}: repeated text keeps its comment in the right row`, await page.evaluate(() => Math.abs(document.querySelector("main > div").children[6].getBoundingClientRect().top - document.getElementById("share-ui").shadowRoot.querySelector(".pin").getBoundingClientRect().top) < 25));
+    if (engine === "chromium") {
+      await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await button(page, "Comments, 1 open").click(); await button(page, "Copy the task for your agent").click();
+      const task = await page.evaluate(() => navigator.clipboard.readText());
+      check("the task for the agent names the command that published the page", task.includes(`tapey comments ${B}/inner/`), task);
+      await page.keyboard.press("Escape");
+    }
     await pin.click(); await button(page, "Done").click(); await pin.waitFor({ state: "detached" });
 
     // A new version arrives while the page is open: it loads by itself, the text stays in place.

@@ -7,10 +7,10 @@
 # --dry-run does all of it except the pushes and the release, and shows the result.
 set -euo pipefail
 VERSION=${1:?which version? e.g. packaging/release.sh 1.1.0}; DRY=${2:-}
-NAME=share-html; REPO=feynnon/share-html; TAP=feynnon/homebrew-tap; BRANCH=${RELEASE_BRANCH:-main}
+NAME=tapey; REPO=${RELEASE_REPO:-feynnon/tapey}; TAP=feynnon/homebrew-tap; BRANCH=${RELEASE_BRANCH:-main}
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $VERSION"; exit 1; }
 [ -z "$DRY" ] || [ "$DRY" = --dry-run ] || { echo "unknown: $DRY"; exit 1; }
-[ "$BRANCH" = main ] || [ -n "$DRY" ] || { echo "only main is released"; exit 1; }
+[ "$BRANCH $REPO" = "main feynnon/tapey" ] || [ -n "$DRY" ] || { echo "only main of feynnon/tapey is released"; exit 1; }
 cd "$(dirname "$0")/.."; MAIL=$(git config user.email); WHO=$(git config user.name)
 [[ $MAIL == *@users.noreply.github.com ]] || { echo "set the noreply address first: git config user.email …"; exit 1; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -46,7 +46,7 @@ else gh release create "v$VERSION" "$T/out/$NAME-$VERSION.tar.gz" --repo $REPO -
 clone $TAP tap; cd "$T/tap"; mkdir -p Formula; cp "$T/out/$NAME.rb" Formula/
 python3 - <<'P'
 import re
-name, line = "share-html", "| [share-html](https://github.com/feynnon/share-html) | Put a local HTML page online: private by default, with comments your coding agent can read |"
+name, line = "tapey", "| [tapey](https://github.com/feynnon/tapey) | Put a local HTML page online: private by default, with comments your coding agent can read |"
 t = open("README.md").read()
 if name not in t:
     t = t.rstrip("\n") + "\n" + line + "\n"

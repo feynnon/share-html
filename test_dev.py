@@ -1,12 +1,12 @@
-"""For the tests: the `share` script as a module, and its Worker the way `wrangler dev` runs it here."""
+"""For the tests: the `tapey` script as a module, and its Worker the way `wrangler dev` runs it here."""
 import importlib.machinery, importlib.util, json, sys
 from pathlib import Path
 
 
 def load():
     sys.dont_write_bytecode = True
-    loader = importlib.machinery.SourceFileLoader("share", str(Path(__file__).with_name("share")))
-    share = importlib.util.module_from_spec(importlib.util.spec_from_loader("share", loader))
+    loader = importlib.machinery.SourceFileLoader("tapey", str(Path(__file__).with_name("tapey")))
+    share = importlib.util.module_from_spec(importlib.util.spec_from_loader("tapey", loader))
     loader.exec_module(share)
     return share
 
@@ -27,4 +27,4 @@ def write(folder, name, modules, settings, files):
 
 def build(share, pages):
     modules, settings = share.build(pages)
-    write(share.BUILD, "share", {name: content for name, _, content in modules}, settings, "site")
+    write(share.BUILD, "tapey", {name: content for name, _, content in modules}, settings, "site")

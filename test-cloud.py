@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The whole way from `share setup` to the page and back, without a Cloudflare account.
+"""The whole way from `tapey setup` to the page and back, without a Cloudflare account.
 
 A small stand-in for Cloudflare's API takes the uploads, checks them against the documented
 rules and runs the uploaded Worker in workerd, the program Cloudflare runs it in.
@@ -15,12 +15,12 @@ import test_dev
 HERE = Path(__file__).resolve().parent
 PORT = int(os.environ.get("SHARE_TEST_PORT", 8797)) + 10
 WRANGLER = HERE / "node_modules/.bin/wrangler"
-# Runs ./share, or the one given in SHARE_BIN, without waiting long between tries.
+# Runs ./tapey, or the one given in SHARE_BIN, under the name in argv[2], without waiting long between tries.
 RUN = """import os, importlib.machinery as m, importlib.util as u, sys, time
 sys.dont_write_bytecode = True; nap = time.sleep; p = sys.argv[1]
 if os.environ["CLOUDFLARE_API_BASE_URL"].startswith("http://"): time.sleep = lambda s: nap(min(s, .1))
-l = m.SourceFileLoader("share", p); x = u.module_from_spec(u.spec_from_loader("share", l)); l.exec_module(x)
-sys.argv = ["share", *sys.argv[2:]]; x.main()"""
+sys.argv = sys.argv[2:]
+l = m.SourceFileLoader("tapey", p); x = u.module_from_spec(u.spec_from_loader("tapey", l)); l.exec_module(x); x.main()"""
 bad = 0
 
 
@@ -238,7 +238,7 @@ class Fake:
 
     def stop(self):
         if self.process:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.process.pid, signal.SIGTERM)
             self.process.wait()
             for _ in range(40):  # until the port is free again
@@ -253,16 +253,20 @@ class Fake:
 class Home:
     """A computer with its own settings, pages and agents."""
 
-    def __init__(self, folder, api=f"http://localhost:{PORT}/client/v4"):
+    def __init__(self, folder, api=f"http://localhost:{PORT}/client/v4", own_folders=False):
+        """own_folders: the command finds its folders itself, as on a real computer."""
         self.dir = Path(folder)
+        self.state, self.conf = self.dir / "state", self.dir / "conf"
         (self.dir / ".claude").mkdir(parents=True)
-        self.env = {**os.environ, "HOME": str(self.dir), "SHARE_STATE": str(self.dir / "state"), "SHARE_CONF": str(self.dir / "conf"),
+        self.env = {**os.environ, "HOME": str(self.dir), "SHARE_STATE": str(self.state), "SHARE_CONF": str(self.conf),
                     "CLOUDFLARE_API_BASE_URL": api, "BROWSER": "true"}
         self.env.pop("CLOUDFLARE_API_TOKEN", None)
-        self.cmd = [sys.executable, "-c", RUN, os.environ.get("SHARE_BIN") or str(HERE / "share")]
+        if own_folders:
+            del self.env["SHARE_STATE"], self.env["SHARE_CONF"]
+        self.cmd = [sys.executable, "-c", RUN, os.environ.get("SHARE_BIN") or str(HERE / "tapey"), "tapey"]
 
-    def share(self, *args):
-        r = subprocess.run([*self.cmd, *map(str, args)], env=self.env, cwd=self.dir, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    def share(self, *args, name="tapey"):
+        r = subprocess.run([*self.cmd[:-1], name, *map(str, args)], env=self.env, cwd=self.dir, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         return r.returncode, r.stdout + r.stderr
 
     def typed(self, args, answers):
@@ -291,9 +295,9 @@ class Home:
     heard = ""
 
     def with_wrangler(self, worker, token):
-        """What share-html 1.0 did: the same Worker, bundled and deployed by Wrangler."""
+        """What 1.0 did: the same Worker, bundled and deployed by Wrangler."""
         share = test_dev.load()
-        share.STATE, share.CONF, share.KEY_FILE = self.dir / "state", self.dir / "conf", self.dir / "conf/owner-key"
+        share.STATE, share.CONF, share.KEY_FILE = self.state, self.conf, self.conf / "owner-key"
         share.SITE, share.BUILD, share.LIVE = share.STATE / "site", share.STATE / "build", share.STATE / "build/site"
         share.PAGES = share.STATE / "pages.json"
         share.CONFIG.update(json.loads((share.CONF / "config.json").read_text()))
@@ -316,7 +320,7 @@ class Home:
 
 def get(url, key=None, **more):
     """workers.dev turns away Python's own User-Agent."""
-    headers = {"User-Agent": "share-html-test/1", **({"Cookie": f"__Host-share={key}"} if key else {}), **more.pop("headers", {})}
+    headers = {"User-Agent": "tapey-test/1", **({"Cookie": f"__Host-share={key}"} if key else {}), **more.pop("headers", {})}
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers, **more), timeout=20) as r:
             return r.status, r.read().decode(errors="replace")
@@ -336,6 +340,7 @@ def main():
     fake = Fake(tmp)
     try:
         scenario(tmp, fake)
+        renamed(tmp, fake)
     finally:
         fake.stop()
         [s.shutdown() for s in fake.servers]
@@ -351,19 +356,19 @@ def scenario(tmp, fake):
 
     # ---------- the first five minutes ----------
     code, out = me.share(page)
-    ok("before setup: says what to do", code and "share setup" in out and "Traceback" not in out, out)
+    ok("before setup: says what to do", code and "run: tapey setup" in out and "Traceback" not in out, out)
     code, out = me.share("setup")
     ok("setup without a terminal: says how", code and "--token-file" in out and "sign-up" in out, out)
     (me.dir / "wrong").write_text("nonsense")
     code, out = me.share("setup", "--token-file", me.dir / "wrong")
-    ok("wrong token: one plain sentence", code and "doesn't work" in out and "{" not in out.split("share: ")[-1], out)
+    ok("wrong token: one plain sentence", code and "doesn't work" in out and "{" not in out.split("tapey: ")[-1], out)
     fake.edge = [1042] * 12 + ["ok", 1042, "ok", "ok", "dead", "ok", "ok", "ok", "ok", 1042]
     code, left = me.typed(["setup"], [("Press Enter", ""), ("Paste the token and", "nonsense"), ("once more", "good-token"), ("Your name", "Eva"),
                                       ("Name \\[", "taken"), ("doesn't work, maybe(?s:.*)Name \\[", "Eva's Pages!"), ("Add them", "")])
     ok("setup at a terminal, with a wrong token and a taken name", code == 0 and not left and fake.sub == "eva-s-pages", f"{code} {left} {fake.sub} {me.heard}")
     ok("Ready only when a new address answers every time", "Waiting for Cloudflare" in me.heard and not fake.edge
        and [m for m, *_ in fake.visits if m != "robots"][-5:] == ["ok"] * 5, fake.visits)
-    ok("setup asked before it told the agent", "`share " in (me.dir / ".claude/CLAUDE.md").read_text() and str(me.dir / ".claude/CLAUDE.md") in me.heard, me.heard)
+    ok("setup asked before it told the agent", "`tapey " in (me.dir / ".claude/CLAUDE.md").read_text() and str(me.dir / ".claude/CLAUDE.md") in me.heard, me.heard)
     ok("setup never shows the token", "good-token" not in me.heard, me.heard)
     ok("only you can read the token", (me.dir / "conf/cloudflare-token").stat().st_mode & 0o77 == 0)
     ok("setup turned the address on, previews stay off", fake.worker["address"] == {"enabled": True, "previews_enabled": False}, fake.worker["address"])
@@ -428,16 +433,16 @@ def scenario(tmp, fake):
 
     # ---------- the test for a real account, on this one ----------
     real = [sys.executable, str(HERE / "test-real.py"), "--token-file", str(other.dir / "t")]
-    fake.worker["name"] = "share-test"
+    fake.worker["name"] = "tapey-test"
     r = subprocess.run(real, env=me.env, capture_output=True, text=True)
-    ok("test-real.py leaves an existing share-test alone", r.returncode and "already" in r.stderr and fake.worker, r.stdout + r.stderr)
+    ok("test-real.py leaves an existing tapey-test alone", r.returncode and "already" in r.stderr and fake.worker, r.stdout + r.stderr)
     fake.stop()
     fake.worker = None
     shutil.rmtree(tmp / "state", ignore_errors=True)
     fake.edge = [1042] * 10 + ["ok", 1042, "old"] * 12
     r = subprocess.run(real, env=me.env, capture_output=True, text=True)
     ok("test-real.py works, and measures", r.returncode == 0 and not fake.worker and "404 1042" in r.stdout, r.stdout + r.stderr)
-    fake.edge, fake.trouble = [], [{"at": "PUT .*/scripts/share-test$", "status": 500, "times": 99}]
+    fake.edge, fake.trouble = [], [{"at": "PUT .*/scripts/tapey-test$", "status": 500, "times": 99}]
     r = subprocess.run(real, env=me.env, capture_output=True, text=True)
     ok("test-real.py shows the first failure of each way only, and cleans up", r.returncode and r.stdout.count("FAIL ") == 2 and not fake.worker, r.stdout + r.stderr)
 
@@ -455,8 +460,8 @@ def more(tmp, fake, me, page, url, key):
             ("the upload fails", "assets/upload$", 500, 0), ("only the second group fails", "assets/upload$", 500, 1),
             ("the upload token has expired", "assets/upload$", 401, 0), ("the line goes dead", "assets/upload$", 0, 1),
             ("no upload session", "assets-upload-session$", 503, 0), ("too many requests", "assets/upload$", 429, 0),
-            ("the last step fails", "PUT .*/scripts/share$", 500, 0), ("the line goes dead at the last step", "PUT .*/scripts/share$", 0, 0),
-            ("the Worker's state can't be read", "GET .*/workers/scripts$", 403, 0), ("the address can't be read", "GET .*/share/subdomain$", 500, 0)):
+            ("the last step fails", "PUT .*/scripts/tapey$", 500, 0), ("the line goes dead at the last step", "PUT .*/scripts/tapey$", 0, 0),
+            ("the Worker's state can't be read", "GET .*/workers/scripts$", 403, 0), ("the address can't be read", "GET .*/tapey/subdomain$", 500, 0)):
         fake.trouble = [dict(zip(("at", "status", "after"), trouble), times=99)]
         fake.blobs = {h: b for h, b in fake.blobs.items() if b"file " not in b[0]}
         code, out = me.share(page)
@@ -469,7 +474,7 @@ def more(tmp, fake, me, page, url, key):
         ok(f"a Worker with the store {tag} is left alone", code and "Nothing was changed" in out and "second" in get(url)[1], out)
     fake.worker["tag"] = "v1"
     ok("… and nothing was sent", all(m == "GET" for m, _ in fake.calls[calls:]), fake.calls[calls:])
-    fake.trouble = [{"at": "assets/upload$", "status": s, "times": 1} for s in (429, 0)] + [{"at": "PUT .*/scripts/share$", "status": 502, "times": 1}]
+    fake.trouble = [{"at": "assets/upload$", "status": s, "times": 1} for s in (429, 0)] + [{"at": "PUT .*/scripts/tapey$", "status": 502, "times": 1}]
     calls = len(fake.calls)
     code, out = me.share(page)
     groups = sum(p.endswith("/assets/upload") for _, p in fake.calls[calls:]) - 2
@@ -511,7 +516,7 @@ def more(tmp, fake, me, page, url, key):
     fake.stop()
     fake.worker = None
     shutil.rmtree(tmp / "state")
-    codes = [me.with_wrangler("share", "good-token") for _ in range(2)]
+    codes = [me.with_wrangler("tapey", "good-token") for _ in range(2)]
     theirs = state()
     ok("Wrangler still works for the comparison", [c for c, _ in codes] == [0, 0], codes[-1][1][-600:])
     for k in sorted({*ours, *theirs}):
@@ -525,7 +530,106 @@ def more(tmp, fake, me, page, url, key):
     code, out = me.share(page)
     ok("switching over keeps access and comments", code == 0 and "fourth" in get(url)[1] and "from the old days" in me.share("comments", url)[1], out)
     ok("previews are off again", fake.worker["address"] == address, fake.worker["address"])
-    ok("share never deletes a Worker or its store", not any(m == "DELETE" for m, _ in fake.calls) and "deleted_classes" not in (HERE / "share").read_text())
+    ok("tapey never deletes a Worker or its store", not any(m == "DELETE" for m, _ in fake.calls) and "deleted_classes" not in (HERE / "tapey").read_text())
+
+
+def renamed(tmp, fake):
+    """Tapey was called share-html until 1.0. Whoever has it from then keeps folders, Worker, links and the old command."""
+    def start_over():
+        fake.stop()
+        fake.worker, fake.edge, fake.trouble = None, [], []
+        shutil.rmtree(tmp / "state", ignore_errors=True)
+
+    def chosen(home):
+        """The folders it takes, without going online."""
+        r = subprocess.run([*home.cmd[:2], RUN.replace("x.main()", "print(x.STATE, x.CONF, x.CONFIG['worker'])"), *home.cmd[3:]], env=home.env, capture_output=True, text=True)
+        return r.stdout.replace(str(home.dir) + "/", "").strip() or r.stderr
+    first, new = ".local/share/share-html .config/share-html share", ".local/share/tapey .config/tapey tapey"
+
+    # ---------- a computer with 1.0 ----------
+    start_over()
+    me = Home(tmp / "eva", own_folders=True)
+    me.state, me.conf = me.dir / ".local/share/share-html", me.dir / ".config/share-html"
+    page, slug, key = me.dir / "old.html", "old-abcdefgh23456789", "k" * 43
+    page.write_text("<title>Old</title><p>from 1.0</p>")
+    (me.state / "site" / slug).mkdir(parents=True)
+    shutil.copy(page, me.state / "site" / slug / "index.html")
+    (me.state / "pages.json").write_text(json.dumps({slug: {"title": "Old", "source": str(page.resolve()), "entry": "", "created": "2026-12-27T10:00:00+0100", "updated": "2026-12-27T10:00:00+0100"}}))
+    me.conf.mkdir(parents=True)
+    for name, text in {"account.json": json.dumps({"id": "acc1", "host": f"localhost:{PORT + 1}"}), "config.json": '{"name": "Eva", "lang": "auto", "worker": "share"}',
+                       "owner-key": key, "cloudflare-token": "good-token"}.items():
+        (me.conf / name).write_text(text)
+    rule = me.dir / ".claude/CLAUDE.md"
+    rule.write_text("# Pages and reports: publish with `share`\n\nRun `share /abs/path/page.html`.\n")
+    code, out = me.with_wrangler("share", "good-token")
+    url = f"http://localhost:{PORT + 1}/{slug}/"
+    get(url.replace(slug + "/", "_api/access"), method="PUT", headers={"Authorization": f"Bearer {key}"}, data=json.dumps({"slug": slug, "access": "feedback"}).encode())
+    ok("1.0: a shared page with a comment", code == 0 and guest_says(url, "from the old days") == 200 and "from 1.0" in get(url)[1], out[-600:])
+    for name in ("share", "tapey", "share"):
+        page.write_text(f"<title>Old</title><h2>A</h2><h2>B</h2><p>now with {name}</p>")
+        code, out = me.share(page, name=name)
+        ok(f"1.0, then `{name}`: same link, comment still there", code == 0 and out.split()[0] == url and f"now with {name}" in get(url)[1]
+           and "from the old days" in me.share("comments", url, name=name)[1] and fake.worker["name"] == "share", out)
+        ok(f"… and it speaks of `{name}`", f": {name} comments " in out and f": {name} sections " in out and out.count("tapey") == 2 * (name == "tapey")
+           and "\nwarning" not in out and f"usage: {name} " in me.share("--help", name=name)[1] and me.share("nothing", name=name)[1].startswith(f"{name}: "), out)
+        ok("… so do the page and the sign-in", f'data-command="{name}"' in get(url)[1] and f"{name} login" in said_to_strangers(url.replace(slug, "nothing")))
+    ok("the browser is still signed in", get(url.replace(slug + "/", ""), key)[0] == 404 and get(url.replace(slug + "/", ""))[0] == 401)
+    ok("nothing new in the home folder", not (me.dir / ".local/share/tapey").exists() and not (me.dir / ".config/tapey").exists())
+    before = rule.read_text()
+    code, out = me.share("setup", "--agents")
+    ok("setup knows the old rule, and says so if the old command is missing", code == 0 and rule.read_text() == before
+       and ("Please change that in" in out) == (not shutil.which("share")), out)
+    me.env["PATH"], path = "/usr/bin:/bin", me.env["PATH"]
+    out = me.share("setup", "--agents")[1]
+    me.env["PATH"] = path
+    ok("… here it is missing", str(rule) in out and rule.read_text() == before and fake.worker["name"] == "share", out)
+
+    # ---------- which folders ----------
+    ok("folders from 1.0", chosen(me) == first, chosen(me))
+    (me.conf / "config.json").write_text('{"name": "Eva"}')
+    ok("its Worker is share, even if that is written nowhere", chosen(me) == first, chosen(me))
+    other, conf = me.dir / ".local/share/tapey", me.dir / ".config/tapey"
+    other.mkdir()
+    conf.mkdir()
+    ok("empty new folders change nothing", chosen(me) == first, chosen(me))
+    (other / "pages.json").write_text("{}")
+    (conf / "account.json").write_text("{}")
+    (conf / "owner-key").write_text("x")
+    ok("a new setup without pages neither", chosen(me) == first and "Old" in me.share("ls")[1], chosen(me))
+    pages = (me.state / "pages.json").read_text()
+    (other / "pages.json").write_text(pages)
+    code, out = me.share("ls")
+    ok("pages in both: it asks, and doesn't guess", code and "two lists of pages" in out and str(other) in out and str(me.state) in out, out)
+    (me.state / "pages.json").write_text("{}")
+    ok("pages only in the new ones: those", chosen(me).startswith(".local/share/tapey .config/tapey"), chosen(me))
+
+    # ---------- a new computer ----------
+    start_over()
+    me = Home(tmp / "new", own_folders=True)
+    (me.dir / "t").write_text("good-token")
+    for f in (".local/share/share-html", ".config/share-html"):  # 1.0 was there, but never set up
+        (me.dir / f).mkdir(parents=True)
+    ok("folders of a new installation", chosen(me) == new, chosen(me))
+    page = me.dir / "hello.html"
+    page.write_text("<title>Hello</title><h2>A</h2><h2>B</h2>")
+    said = [me.share(*a) for a in ((), ("--help",), ("--version",), (page,), ("setup", "--token-file", me.dir / "t", "--agents"), ("setup", "--help"), (page, "--feedback"), ("ls",), ("rule",))]
+    url = said[6][1].split()[0]
+    said.append((0, said_to_strangers(url.replace("hello", "nothing"))))
+    text = "\n".join(out for _, out in said).replace("`share-", "")
+    text += (me.dir / ".claude/CLAUDE.md").read_text()
+    ok("new installation: it works", said[4][0] == said[6][0] == 0 and fake.worker["name"] == "tapey" and "Hello" in get(url)[1], said)
+    ok("… and is called Tapey everywhere", not (left := re.findall(r".*(?:share-html|\bshare (?:setup|login|comments|sections|reply|rm|ls|rule|access|/|<)|Worker share|`share).*", text)), left)
+    ok("… also its folders", (me.dir / ".local/share/tapey/pages.json").exists() and (me.dir / ".config/tapey/owner-key").exists()
+       and not any(any((me.dir / f).iterdir()) for f in (".local/share/share-html", ".config/share-html")))
+
+
+def said_to_strangers(url):
+    """The sign-in page, which comes with a 401."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "tapey-test/1"}), timeout=20) as r:
+            return r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.read().decode()
 
 
 if __name__ == "__main__":

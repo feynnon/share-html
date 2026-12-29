@@ -1,14 +1,15 @@
 {
-  "name": "share-html",
+  "name": "tapey",
   "version": "1.0.0",
   "description": "Put a local HTML page online with one command: private by default, with a share dialog and comments your coding agent can read. Free on your own Cloudflare account.",
   "license": "MIT",
-  "repository": "github:feynnon/share-html",
+  "repository": "github:feynnon/tapey",
   "bin": {
-    "share": "share"
+    "tapey": "tapey",
+    "share": "tapey"
   },
   "files": [
-    "share",
+    "tapey",
     "worker.js",
     "ui.js",
     "agent-rule.md"

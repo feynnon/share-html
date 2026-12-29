@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The one test that needs a real Cloudflare account: python3 test-real.py --token-file <file> [--account <id>]
 
-It creates a Worker named share-test, publishes, comments, publishes again, and deletes
-that Worker. Then once more, starting from a Worker made by Wrangler. It stops if share-test
+It creates a Worker named tapey-test, publishes, comments, publishes again, and deletes
+that Worker. Then once more, starting from a Worker made by Wrangler. It stops if tapey-test
 exists already, uses folders of its own, and touches nothing else on the account.
 """
 import argparse, importlib.util, json, os, re, shutil, sys, tempfile, threading, time, urllib.error, urllib.request
@@ -15,14 +15,14 @@ cloud = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cloud)
 ok, get = cloud.ok, cloud.get
 
-WORKER = "share-test"
+WORKER = "tapey-test"
 API = os.environ.get("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4")  # test-cloud.py brings its own
-if WORKER == "share" or not WORKER.endswith("-test"):
+if WORKER in ("share", "tapey") or not WORKER.endswith("-test"):
     sys.exit("this test only runs on a Worker of its own")
 
 
 def call(path, token, method="GET"):
-    req = urllib.request.Request(API + path, method=method, headers={"Authorization": f"Bearer {token}", "User-Agent": "share-html-test/1"})
+    req = urllib.request.Request(API + path, method=method, headers={"Authorization": f"Bearer {token}", "User-Agent": "tapey-test/1"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)["result"]
 
@@ -59,7 +59,7 @@ class Watch(threading.Thread):
             asked = time.time() - self.start_at
             try:
                 try:
-                    r = urllib.request.urlopen(urllib.request.Request(self.url, headers={"User-Agent": "share-html-test/1"}), timeout=10)
+                    r = urllib.request.urlopen(urllib.request.Request(self.url, headers={"User-Agent": "tapey-test/1"}), timeout=10)
                 except urllib.error.HTTPError as e:
                     r = e
                 code = re.search(rb"error code: (\d+)", r.read())
@@ -152,7 +152,7 @@ def life(me, start, token_file, account, scripts, token):
     code, out = me.share(page)
     check("first page", code == 0, out)
     url = out.split()[0]
-    if start == "wrangler":  # throw it away and let Wrangler make the Worker, as share-html 1.0 did
+    if start == "wrangler":  # throw it away and let Wrangler make the Worker, as 1.0 did
         call(f"{scripts}/{WORKER}?force=true", token, "DELETE")
         for _ in range(2):
             code, out = me.with_wrangler(WORKER, token)

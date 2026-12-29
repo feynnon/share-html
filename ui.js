@@ -6,7 +6,7 @@
   window.__share = true;
 
   const wanted = document.currentScript?.dataset.lang, version = document.currentScript?.dataset.version || "";
-  const command = document.currentScript?.dataset.command || "share"; // what the owner types: share or tapey
+  const command = document.currentScript?.dataset.command || "tapey"; // what the owner types: share or tapey
   const lang = (wanted && wanted !== "auto" ? wanted : navigator.language || "en").startsWith("de") ? "de" : "en";
   const TEXT = {
     en: {
