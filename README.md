@@ -20,7 +20,7 @@ On a Mac or on Linux with [Homebrew](https://brew.sh), the three lines above are
 
 **Update:** `brew upgrade tapey`. Pages, links and comments stay as they are; the pages get the new buttons with your next publish.
 
-**Remove:** take your pages offline with `tapey rm <page>`, delete the `tapey` Worker in the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages), delete the token in [your profile](https://dash.cloudflare.com/profile/api-tokens), then:
+**Remove:** take your pages offline with `tapey rm <page>`, delete the `tapey` Worker (after moving to another name, both) in the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages), delete the token in [your profile](https://dash.cloudflare.com/profile/api-tokens), then:
 
 ```sh
 brew uninstall tapey
@@ -78,6 +78,8 @@ On the page, you get two buttons. **Share** sets who may open it. To comment, se
 
 **Links to sections:** every heading has its own link, such as `…/coffee-report-k3v9x2mq7w4tz8ph/#next-step`, on every page and for every reader. Point at a heading (on a phone, tap it) and press the link button, or take it from the share dialog. `tapey sections <page>` lists them for your agent. A link keeps working in new versions as long as its heading keeps its text.
 
+**Another name in your links:** `tapey setup --worker reports` moves your pages to `https://reports.<you>.workers.dev`. Older links lead to the same place, your devices stay signed in, and comments, access rights and what a page keeps in the browser come along. With the old name, the same command takes it back. It adds a tiny second Worker to your account; keep both, or links break.
+
 ## Your own look
 
 The buttons and comments come in Tapey's colours. To change them, tell your agent something like *"Give my Tapey pages the look of this project"*. It runs `tapey style`, which explains the rest.
@@ -97,7 +99,7 @@ It counts for the pages in its folder and below, and everything in it is optiona
 Tapey is one Python script without dependencies. It copies the page into a local folder and uploads what changed to one Cloudflare Worker. The last call puts everything online at once; until then the version before stays complete.
 
 - `worker.js` runs before every request and decides who may read. It also stores access rights and comments, in a SQLite Durable Object that is part of the same Worker.
-- `ui.js` draws the buttons. The Worker adds it on delivery. People with a read-only link get no script from us.
+- `ui.js` draws the buttons. The Worker adds it on delivery. People with a read-only link get the page without any script from us.
 - Headings without an `id` get one in the online copy, so that each section has a link. That is the only thing changed in what readers get, and ids your page already has stay as they are.
 - Your local file is never changed and stays the original. Comments survive new versions. If a commented passage is gone, the comment says so.
 

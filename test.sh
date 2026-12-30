@@ -133,4 +133,50 @@ api PUT access -H "$C" -H "$O" -d '{"slug":"link-b","access":"link"}' >/dev/null
 t 403 "login, wrong key" -X POST -d nope $B/_login
 t 200 "login, right key" -X POST -d "$KEY" $B/_login
 curl -si $B/link-b/ | grep -qi 'x-robots-tag: noindex' && echo "ok   noindex" || { echo "FAIL noindex"; fail=1; }
+# ---------- after a move to another name: two addresses, HOME (new) and BEFORE (old) ----------
+NAV="Sec-Fetch-Mode: navigate"; OLD="Host: old.acc.workers.dev"; NEW="Host: new.acc.workers.dev"
+go(){ curl -s -D - -o "$T/page" "$@" | tr -d '\r'; cat "$T/page"; } # headers, then the page
+R=$(go -H "$NAV" $B/link-b/); has "no move: nobody is sent anywhere" "^HTTP/1.1 200" "$R"; hasnt "no move: no cookie for strangers" "set-cookie" "$(tr A-Z a-z <<<"$R")"
+has "no move: /_move is no page" "^HTTP/1.1 401" "$(go -H "$NAV" "$B/_move?to=/link-b/")"
+python3 - <<'P'
+import json,test_dev
+m=test_dev.load();m.CONFIG["name"]="Alex";m.CONFIG["lang"]="de"
+(m.CONF/"account.json").write_text(json.dumps({"id":"a","host":"new.acc.workers.dev","before":"old.acc.workers.dev","moved":7}))
+test_dev.build(m,{"priv-a":{"updated":"2"},"link-b":{"updated":"2"},"feed-d":{"updated":"2"}})
+P
+for i in $(seq 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "$NEW" $B/_move)" = 200 ] && break; sleep .5; done
+R=$(go -H "$OLD" -H "$NAV" -H "$C" "$B/priv-a/x.svg?a=1&b=2")
+has "old link: on to the same place" 'location.replace("https://new.acc.workers.dev/_move?to=%2Fpriv-a%2Fx.svg%3Fa%3D1%26b%3D2"+' "$R"
+has "… for now only" "^HTTP/1.1 200" "$R"; has "… and nothing remembers it" "^Cache-Control: private, no-store" "$R"
+has "… the sign-in goes along in a cookie for one path and one minute" "^Set-Cookie: __Secure-share-move=[0-9a-f]\{64\}\.$KEY; Domain=acc.workers.dev; Path=/_move; Max-Age=60; Secure; HttpOnly; SameSite=Lax$" "$R"
+hasnt "… and nowhere else" "$KEY" "$(grep -vi '^set-cookie' <<<"$R")"
+has "old link, stranger: no key to hand over" "^Set-Cookie: __Secure-share-move=[0-9a-f]\{64\}\.; " "$(go -H "$OLD" -H "$NAV" $B/priv-a/)"
+hasnt "old link, wrong key: neither" "nope" "$(go -H "$OLD" -H "$NAV" -H "Cookie: __Host-share=nope" $B/priv-a/)"
+t 200 "pictures of a page still open at the old address" -H "$OLD" -H "$C" -H "Sec-Fetch-Mode: no-cors" $B/priv-a/x.svg
+t 200 "comment from a page still open there" -X POST -H "$OLD" -H "Origin: http://old.acc.workers.dev" -H "$C" -d "${N/SLUG/priv-a}" $B/_api/comments
+t 403 "comment across the two addresses" -X POST -H "$OLD" -H "Origin: http://new.acc.workers.dev" -H "$C" -d "${N/SLUG/priv-a}" $B/_api/comments
+t 401 "old address, stranger, no browser" -H "$OLD" $B/priv-a/
+t 200 "sign-in on an old page still open" -X POST -H "$OLD" -d "$KEY" $B/_login
+BOX=$(printf "ab%.0s" $(seq 32))
+R=$(go -H "$NEW" -H "$NAV" -H "Cookie: __Host-share-asked=7; __Secure-share-move=$BOX.$KEY" "$B/_move?asked&to=/priv-a/?a%3D1")
+has "arriving: signed in for a year" "^Set-Cookie: __Host-share=$KEY; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax$" "$R"
+has "… and the cookie that brought it is gone" "^Set-Cookie: __Secure-share-move=; Domain=acc.workers.dev; Path=/_move; Max-Age=0;" "$R"
+has "… on to the page" 'location.replace("https://new.acc.workers.dev/priv-a/?a=1"+' "$R"; hasnt "… the key is not in the page" "$KEY" "$(cat "$T/page")"
+hasnt "arriving with a wrong key (any Worker of the account can set that cookie)" "__Host-share=" "$(go -H "$NEW" -H "$NAV" -H "Cookie: __Secure-share-move=$BOX.nope" "$B/_move?to=/priv-a/")"
+hasnt "arriving a second time: nothing left to sign in with" "__Host-share=" "$(go -H "$NEW" -H "$NAV" -H "Cookie: __Host-share-asked=7" "$B/_move?to=/priv-a/")"
+for to in https://evil.example/ //evil.example/ '/\evil.example/' /.//evil.example/ 'javascript:alert(1)' https://new.acc.workers.dev.evil.example/ 'https://new.acc.workers.dev@evil.example/' '%00' '/a"</script><script>x' '/?a"</script><script>x'; do
+ R=$(go -G --data-urlencode "to=$to" -H "$NEW" -H "$NAV" $B/_move); if grep -q 'location.replace("https://new.acc.workers.dev/[^"]*"+' <<<"$R" && [ "$(grep -o '</script>' <<<"$R" | wc -l)" -eq 1 ]; then echo "ok   only to a page of our own: $to"; else echo "FAIL leads elsewhere: $to: $R"; fail=1; fi; done
+R=$(go -H "$NEW" -H "$NAV" $B/link-b/)
+has "first visit at the new address: asks the old one" "^Location: https://old.acc.workers.dev/_move?asked&to=%2Flink-b%2F$" "$R"; has "… and remembers that it did" "^Set-Cookie: __Host-share-asked=7; Path=/;" "$R"
+[ "$(sed 's/link-b/nope/' <<<"$R" | grep -v ^Date)" = "$(go -H "$NEW" -H "$NAV" $B/nope/ | grep -v ^Date)" ] && echo "ok   … it looks the same for a page that doesn't exist" || { echo "FAIL a page that doesn't exist looks different"; fail=1; }
+has "the old one sends back at once" 'location.replace("https://new.acc.workers.dev/_move?asked&to=%2Flink-b%2F"+' "$(go -H "$OLD" -H "$NAV" "$B/_move?asked&to=%2Flink-b%2F")"
+t 200 "never asks twice" -H "$NEW" -H "$NAV" -H "Cookie: __Host-share-asked=7" $B/link-b/
+t 401 "… also not for a private page" -H "$NEW" -H "$NAV" -H "Cookie: __Host-share-asked=7" $B/priv-a/
+has "no cookies at all: a mark in the address instead" '/link-b/?_asked"+' "$(go -H "$NEW" -H "$NAV" "$B/_move?asked&to=/link-b/")"
+t 200 "… ends the round" -H "$NEW" -H "$NAV" "$B/link-b/?_asked"
+t 200 "signed in: straight to the page" -H "$NEW" -H "$NAV" -H "$C; __Host-share-asked=7" $B/priv-a/
+has "… after asking once per move, for what the pages kept" "^Location: https://old.acc" "$(go -H "$NEW" -H "$NAV" -H "$C; __Host-share-asked=6" $B/priv-a/)"
+t 401 "new address, stranger, no browser" -H "$NEW" $B/priv-a/
+t 200 "sign-in page asks nobody" -H "$NEW" -H "$NAV" $B/_login
+hasnt "reader gets no script in the page after a move either" "<script" "$(curl -s -H "$NEW" $B/link-b/)"
 kill $PID; wait $PID 2>/dev/null; rm -rf "$T"; [ $fail = 0 ] && echo "ALL OK" || exit 1

@@ -5,7 +5,7 @@ A small stand-in for Cloudflare's API takes the uploads, checks them against the
 rules and runs the uploaded Worker in workerd, the program Cloudflare runs it in.
 SHARE_TEST_PORT + 10 to + 12 are used.
 """
-import base64, contextlib, email, http.client, http.server, json, os, pty, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import base64, contextlib, email, http.client, http.server, json, os, pty, re, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from pathlib import Path
 
@@ -16,12 +16,16 @@ HERE = Path(__file__).resolve().parent
 PORT = int(os.environ.get("SHARE_TEST_PORT", 8797)) + 10
 WRANGLER = HERE / "node_modules/.bin/wrangler"
 # Runs ./tapey, or the one given in SHARE_BIN, under the name in argv[2], without waiting long between tries.
-RUN = """import os, importlib.machinery as m, importlib.util as u, sys, time
+# Every Worker has an address of its own, <name>.localhost, which not every system knows by itself.
+RUN = """import os, importlib.machinery as m, importlib.util as u, socket, sys, time
+find = socket.getaddrinfo; socket.getaddrinfo = lambda h, *a, **k: find("127.0.0.1" if str(h).endswith(".localhost") else h, *a, **k)
 sys.dont_write_bytecode = True; nap = time.sleep; p = sys.argv[1]
 if os.environ["CLOUDFLARE_API_BASE_URL"].startswith("http://"): time.sleep = lambda s: nap(min(s, .1))
 sys.argv = sys.argv[2:]
 l = m.SourceFileLoader("tapey", p); x = u.module_from_spec(u.spec_from_loader("tapey", l)); l.exec_module(x); x.main()"""
 bad = 0
+_find = socket.getaddrinfo
+socket.getaddrinfo = lambda h, *a, **k: _find("127.0.0.1" if str(h).endswith(".localhost") else h, *a, **k)
 
 
 def ok(name, good, note=""):
@@ -35,6 +39,7 @@ class Fake:
 
     def __init__(self, folder):
         self.folder, self.worker, self.blobs, self.sub = Path(folder), None, {}, None
+        self.door, self.foreign = None, []  # the tiny Worker of a second address; names of Workers that aren't Tapey's
         self.calls, self.trouble, self.process, self.session = [], [], None, None
         fake = self
 
@@ -86,7 +91,9 @@ class Fake:
 
             def handle_any(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                mood = "robots" if self.path == "/robots.txt" else fake.edge.pop(0) if fake.edge else "ok"
+                name, dot, _ = self.headers.get("Host", "").partition(".localhost:")
+                on = [w["name"] for w in (fake.worker, fake.door) if w and w["address"]["enabled"]]
+                mood = "robots" if self.path == "/robots.txt" else fake.edge.pop(0) if fake.edge else "ok" if name in on or not dot else 1042
                 fake.visits.append((mood, self.command, self.path))
                 if mood == "dead":
                     self.close_connection = True
@@ -147,7 +154,8 @@ class Fake:
                 self.sub = want
             return (200, {"subdomain": str(PORT + 1)}) if self.sub else (404, "no subdomain")
         if path == "scripts":
-            return 200, [{"id": w["name"], "tags": w["tags"], **({"migration_tag": w["tag"]} if w["tag"] else {})}] if w else []
+            others = [{"id": n, "tags": []} for n in [*self.foreign, *([self.door["name"]] if self.door else [])]]
+            return 200, others + ([{"id": w["name"], "tags": w["tags"], **({"migration_tag": w["tag"]} if w["tag"] else {})}] if w else [])
         kind, name, what = (path.split("/", 2) + [""])[:3]
         if what == "assets-upload-session":
             manifest = json.loads(body)["manifest"]
@@ -160,6 +168,15 @@ class Fake:
             return 200, {"jwt": "upload", "buckets": [left[i:i + 3] for i in range(0, len(left), 3)]}
         if method in ("PUT", "POST") and what in ("", "versions"):
             return self.upload(name, self.parts(ctype, body))
+        if name in self.foreign:
+            assert method == "GET" and what == "settings", "hands off other people's Workers"
+            return 200, {"bindings": [{"type": "plain_text", "name": "X", "text": "y"}]}
+        if self.door and self.door["name"] == name:
+            w = self.door
+            if method == "DELETE" and not what:
+                self.door = None
+                self.run()
+                return 200, None
         if not w or w["name"] != name:
             return 404, "This Worker does not exist on your account."
         if method == "DELETE" and not what:
@@ -197,6 +214,14 @@ class Fake:
 
     def upload(self, name, parts):
         meta = json.loads(next(c for n, _, c in parts if n == "metadata"))
+        assert name not in self.foreign, "that one belongs to somebody else"
+        if meta["bindings"] and meta["bindings"][0]["type"] == "service":
+            assert self.worker and [b["service"] for b in meta["bindings"]] == [self.worker["name"]], "the Worker behind it doesn't exist"
+            assert not {"assets", "migrations"} & {*meta} and meta["observability"] == {"enabled": False}, meta
+            self.door = {"name": name, "tag": None, "tags": [], "address": {"enabled": False, "previews_enabled": False}, "meta": meta,
+                         "modules": {n: c for n, _, c in parts if n != "metadata"}}
+            self.run()
+            return 200, {"id": "d"}
         w = self.worker or {"name": name, "tag": None, "tags": [], "address": {"enabled": False, "previews_enabled": False}}
         assert w["name"] == name, "one Worker is enough for this account"
         move = meta.pop("migrations", None)
@@ -225,8 +250,17 @@ class Fake:
             (live / "files" / p[1:]).parent.mkdir(parents=True, exist_ok=True)
             (live / "files" / p[1:]).write_bytes(content)
         test_dev.write(live, w["name"], {n: c for n, (_, c) in w["modules"].items()}, w["meta"], "files")
+        configs = ["--config", str(live / "wrangler.json")]
+        if self.door:  # it is so thin that every request may go through it, also the ones to the first address
+            (live / "door").mkdir()
+            for n, c in self.door["modules"].items():
+                (live / "door" / n).write_bytes(c)
+            (live / "door/wrangler.json").write_text(json.dumps({
+                "name": self.door["name"], "main": self.door["meta"]["main_module"], "no_bundle": True, "compatibility_date": self.door["meta"]["compatibility_date"],
+                "services": [{"binding": b["name"], "service": b["service"]} for b in self.door["meta"]["bindings"]]}))
+            configs = ["--config", str(live / "door/wrangler.json"), *configs]
         self.process = subprocess.Popen(
-            [str(WRANGLER), "dev", "--local", "--port", str(PORT + 2), "--config", str(live / "wrangler.json"), "--persist-to", str(self.folder / "state")],
+            [str(WRANGLER), "dev", "--local", "--port", str(PORT + 2), *configs, "--persist-to", str(self.folder / "state")],
             stdout=open(self.folder / "log", "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
             env={**os.environ, "WRANGLER_SEND_METRICS": "false", "CI": "1"})
         for _ in range(120):
@@ -341,6 +375,7 @@ def main():
     try:
         scenario(tmp, fake)
         renamed(tmp, fake)
+        moved(tmp, fake)
     finally:
         fake.stop()
         [s.shutdown() for s in fake.servers]
@@ -581,7 +616,7 @@ def renamed(tmp, fake):
     """Tapey was called share-html until 1.0. Whoever has it from then keeps folders, Worker, links and the old command."""
     def start_over():
         fake.stop()
-        fake.worker, fake.edge, fake.trouble = None, [], []
+        fake.worker, fake.door, fake.edge, fake.trouble = None, None, [], []
         shutil.rmtree(tmp / "state", ignore_errors=True)
 
     def chosen(home):
@@ -600,13 +635,13 @@ def renamed(tmp, fake):
     shutil.copy(page, me.state / "site" / slug / "index.html")
     (me.state / "pages.json").write_text(json.dumps({slug: {"title": "Old", "source": str(page.resolve()), "entry": "", "created": "2026-12-27T10:00:00+0100", "updated": "2026-12-27T10:00:00+0100"}}))
     me.conf.mkdir(parents=True)
-    for name, text in {"account.json": json.dumps({"id": "acc1", "host": f"localhost:{PORT + 1}"}), "config.json": '{"name": "Eva", "lang": "auto", "worker": "share"}',
+    for name, text in {"account.json": json.dumps({"id": "acc1", "host": f"share.localhost:{PORT + 1}"}), "config.json": '{"name": "Eva", "lang": "auto", "worker": "share"}',
                        "owner-key": key, "cloudflare-token": "good-token"}.items():
         (me.conf / name).write_text(text)
     rule = me.dir / ".claude/CLAUDE.md"
     rule.write_text("# Pages and reports: publish with `share`\n\nRun `share /abs/path/page.html`.\n")
     code, out = me.with_wrangler("share", "good-token")
-    url = f"http://localhost:{PORT + 1}/{slug}/"
+    url = f"http://share.localhost:{PORT + 1}/{slug}/"
     get(url.replace(slug + "/", "_api/access"), method="PUT", headers={"Authorization": f"Bearer {key}"}, data=json.dumps({"slug": slug, "access": "feedback"}).encode())
     ok("1.0: a shared page with a comment", code == 0 and guest_says(url, "from the old days") == 200 and "from 1.0" in get(url)[1], out[-600:])
     for name in ("share", "tapey", "share"):
@@ -665,6 +700,84 @@ def renamed(tmp, fake):
     ok("… and is called Tapey everywhere", not (left := re.findall(r".*(?:share-html|\bshare (?:setup|login|comments|sections|reply|rm|ls|rule|access|/|<)|Worker share|`share).*", text)), left)
     ok("… also its folders", (me.dir / ".local/share/tapey/pages.json").exists() and (me.dir / ".config/tapey/owner-key").exists()
        and not any(any((me.dir / f).iterdir()) for f in (".local/share/share-html", ".config/share-html")))
+
+
+def moved(tmp, fake):
+    """`tapey setup --worker <name>`: the pages get another address, and nobody loses anything."""
+    fake.stop()
+    fake.worker, fake.edge, fake.trouble = None, [], []
+    shutil.rmtree(tmp / "state", ignore_errors=True)
+    me = Home(tmp / "mover")
+    (me.dir / "t").write_text("good-token")
+    page = me.dir / "report.html"
+    page.write_text("<title>Report</title><h2>One</h2><h2>Two</h2><p>first</p>")
+    me.share("setup", "--token-file", me.dir / "t", "--worker", "share")
+    code, out = me.share(page, "--feedback")
+    old, key = out.split()[0], (me.dir / "conf/owner-key").read_text()
+    new = old.replace("//share.", "//tapey.")
+    guest_says(old, "from before")
+    texts = [b["name"] for b in fake.worker["meta"]["bindings"]]
+    account = me.dir / "conf/account.json"
+    before = account.read_text()
+    ok("before a move: one address, nothing about a second one", code == 0 and old.startswith("http://share.") and not {"HOME", "BEFORE", "MOVED"} & {*texts}, out)
+
+    # ---------- whatever stops it, the pages stay where they are ----------
+    def stays(name, *said):
+        code, out = me.share("setup", "--worker", "tapey")
+        fake.edge, fake.trouble = [], []
+        ok(f"{name}: the pages stay where they are", code and all(s in out for s in said) and "Traceback" not in out and account.read_text() == before
+           and "first" in get(old)[1] and me.share(page)[1].split()[0] == old, out)
+    fake.foreign, calls = ["tapey"], len(fake.calls)
+    stays("a Worker of that name isn't ours", "already has a Worker named tapey", "Nothing was changed")
+    ok("… and it wasn't touched", all(m == "GET" for m, p in fake.calls[calls:] if "/tapey" in p), fake.calls[calls:])
+    fake.foreign, fake.edge = [], [1042] * 500
+    stays("the new address never works", "stay where they are")
+    fake.trouble = [{"at": "PUT .*/scripts/share$", "status": 500, "times": 99}]
+    stays("the last step fails", "stays online")
+    code, out = me.share("setup", "--worker", "Not_a name")
+    ok("a name that can't be one", code and "can't be part of an address" in out and account.read_text() == before, out)
+
+    # ---------- the move ----------
+    calls, fake.edge = len(fake.calls), [1042, "ok", 1042]
+    code, out = me.share("setup", "--worker", "tapey")
+    ok("moved, with the way back in the answer", code == 0 and f"Ready: http://tapey.localhost:{PORT + 1}" in out and "setup --worker share" in out, out)
+    ok("the store stays, no page is uploaded again", fake.worker["name"] == "share" and fake.worker["tag"] == "v1"
+       and not [p for m, p in fake.calls[calls:] if m == "DELETE" or p.endswith("/assets/upload")], fake.calls[calls:])
+    ok("comment and access are there, also asked with the old link", all("from before" in me.share("comments", u)[1] for u in (old, new)) and get(new)[0] == get(old)[0] == 200)
+    ok("a page that was open can still comment", guest_says(old, "from an open page") == 200 and "from an open page" in me.share("comments", new)[1])
+    ok("every command takes the old link", me.share("reply", old, "1", "Yes.", "--done")[0] == me.share("access", old, "link")[0] == 0
+       and "from before" not in me.share("comments", old)[1] and me.share("sections", old)[1].startswith(new) and get(new)[0] == 200)
+    page.write_text(page.read_text().replace("first", "second"))
+    code, out = me.share(page)
+    ok("the next version is at the new address, and still at the old one", code == 0 and out.split()[0] == new and "second" in get(new)[1] and "second" in get(old)[1], out)
+    ok("ls shows the new one", new in me.share("ls")[1] and old not in me.share("ls")[1])
+    code, out = me.share("setup")
+    ok("setup again keeps the new address", code == 0 and "Ready: http://tapey." in out and goes(old, key)[0], out)
+    doors = sum(m == "PUT" and p.endswith("/scripts/tapey") for m, p in fake.calls)
+    to, cookies = goes(old, key)
+    ok("an old link leads to the new address, and takes the sign-in along", to.startswith("https://tapey.localhost:") and key in cookies and key not in to, to)
+
+    # ---------- and back ----------
+    code, out = me.share("setup", "--worker", "share")
+    ok("taken back with one command", code == 0 and "Ready: http://share." in out and me.share(page)[1].split()[0] == old and "from before" in me.share("comments", new, "--all")[1], out)
+    ok("links from in between lead back", goes(new, key)[0].startswith("https://share.localhost:") and "second" in get(new)[1], goes(new, key)[0])
+    code, out = me.share("setup", "--worker", "tapey")
+    ok("and there once more, with the same small Worker", code == 0 and goes(old, key)[0] and doors == sum(m == "PUT" and p.endswith("/scripts/tapey") for m, p in fake.calls), out)
+    me.share("setup", "--worker", "share")
+    fake.door = None
+    me.share(page)
+    ok("somebody deletes the small Worker after moving back: nobody is sent there", goes(old)[0] is None, goes(old))
+    code, out = me.share("rm", new)
+    ok("rm with a link from in between", code == 0 and get(old, key)[0] == 404, out)
+
+
+def goes(url, key=None):
+    """Opens a page like a browser does, but doesn't follow: where it is sent to (None: it is there), cookies."""
+    line = http.client.HTTPConnection("127.0.0.1", PORT + 1, timeout=20)
+    line.request("GET", "/" + url.split("/", 3)[3], headers={"Host": url.split("/")[2], "Sec-Fetch-Mode": "navigate", **({"Cookie": f"__Host-share={key}"} if key else {})})
+    r = line.getresponse()
+    on = re.search(r'location\.replace\("(.*?)"', r.read().decode())
+    return r.getheader("Location") or (on[1] if on else None), " ".join(v for k, v in r.getheaders() if k.lower() == "set-cookie")
 
 
 def said_to_strangers(url):

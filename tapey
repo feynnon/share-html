@@ -517,7 +517,7 @@ def account():
 
 def home():
     host = account()["host"]
-    return f"{'http' if host.startswith('localhost:') else 'https'}://{host}"
+    return f"{'http' if '.localhost:' in host else 'https'}://{host}"
 
 
 def build(pages):
@@ -534,6 +534,8 @@ def build(pages):
                ("ui.txt", "text/plain", (REPO / "ui.js").read_bytes())]  # .txt: the Worker serves it, it doesn't run it
     texts = {"OWNER_HASH": hashlib.sha256(owner_key().encode()).hexdigest(), "OWNER_NAME": CONFIG["name"], "UI_LANG": CONFIG["lang"],
              "COMMAND": ME}
+    if (CONF / "account.json").exists() and account().get("before"):  # moved to another name: worker.js, moved()
+        texts.update(HOME=account()["host"], BEFORE=account()["before"], MOVED=str(account()["moved"]))
     settings = {
         "main_module": "worker.js", "compatibility_date": "2026-12-01", "compatibility_flags": [],
         "bindings": [*({"type": "plain_text", "name": n, "text": v} for n, v in texts.items()),
@@ -577,6 +579,8 @@ def deploy(pages):
         if not isinstance(found, list):
             raise CloudflareError(200, "no list of your Workers")
         there = next((w for w in found if w["id"] == worker), None)
+        if account().get("before", worker).split(".")[0] not in {w["id"] for w in found}:  # somebody has deleted that Worker
+            settings["bindings"] = [b for b in settings["bindings"] if b["name"] != "BEFORE"]
         if not there:
             settings["migrations"] = {"new_tag": STORE_VERSION, "steps": [{"new_sqlite_classes": ["Store"]}]}
         elif there.get("migration_tag") != STORE_VERSION:
@@ -598,6 +602,29 @@ def deploy(pages):
         except CloudflareError as e:
             die(f"uploaded, but its address isn't switched on yet. {e}\nRun {ME} setup once more")
     return home()
+
+
+DOOR = """// Tapey's second address. It hands every request to the Worker with the pages and never changes.
+export default { fetch: (req, env) => env.TAPEY.fetch(req) };
+"""
+
+
+def open_door(acc, key, name):
+    """Another address for the pages: a tiny Worker of that name in front of ours. Files, access rights and comments stay where they are."""
+    worker, base = CONFIG["worker"], f"/accounts/{acc}/workers/scripts"
+    if name == worker:  # the first address, it always answers
+        return
+    door = {"type": "service", "name": "TAPEY", "service": worker}
+    if any(w["id"] == name for w in cloudflare(base, key=key)):
+        found = cloudflare(f"{base}/{name}/settings", key=key).get("bindings", [])
+        if not any(door.items() <= b.items() for b in found):
+            die(f"your Cloudflare account already has a Worker named {name}, and it isn't Tapey's. Nothing was changed.\n"
+                f"Choose another name: {ME} setup --worker <name>")
+    else:
+        settings = {"main_module": "door.js", "compatibility_date": "2026-12-01", "bindings": [door], "observability": {"enabled": False}}
+        body, kind = multipart([("metadata", None, json.dumps(settings).encode()), ("door.js", "application/javascript+module", DOOR.encode())])
+        cloudflare(f"{base}/{name}", "PUT", body, key, kind)
+    cloudflare(f"{base}/{name}/subdomain", "POST", {"enabled": True, "previews_enabled": False}, key)
 
 
 AWAY, LOST = 0, -1  # no answer from our Worker: this server doesn't know the address (yet); or the line broke
@@ -1028,9 +1055,21 @@ def tell_agents(yes):
         print(f"Left as they are. To do it later: {ME} setup --agents, or paste what `{ME} rule` prints.")
 
 
+def answers(url, status):
+    """True once an address gives this answer everywhere. One is not enough: other servers may not know the address yet."""
+    good = 0
+    for n in range(150):
+        good = good + 1 if fetch(url)[0] == status else 0
+        if good == 5:
+            return True
+        wait(n, 1 if good else 2)
+    return False
+
+
 def cmd_setup(a):
     CONF.mkdir(parents=True, exist_ok=True, mode=0o700)
     first = not (CONF / "account.json").exists()
+    before = {} if first else account()
 
     if a.token_file:
         key = Path(a.token_file).expanduser().read_text().strip()
@@ -1059,7 +1098,13 @@ def cmd_setup(a):
         accounts = [accounts[int(pick) - 1]]
     acc = accounts[0]["id"]
 
-    CONFIG["worker"] = a.worker or CONFIG["worker"]
+    if a.worker and not re.fullmatch("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", a.worker):
+        die(f"{a.worker} can't be part of an address. Use small letters, digits and hyphens")
+    if first:
+        CONFIG["worker"] = a.worker or CONFIG["worker"]
+    elif a.worker and acc != before["id"]:
+        die("your pages are on another Cloudflare account. Nothing was changed")
+    name = a.worker or (CONFIG["worker"] if first else before["host"].split(".")[0])  # in the links; the Worker with the pages keeps its own
     CONFIG["name"] = a.name or (ask("\nYour name, as others see it next to your comments", first_name()) if first else CONFIG["name"])
     CONFIG["lang"] = a.lang or CONFIG["lang"]
     try:
@@ -1070,32 +1115,40 @@ def cmd_setup(a):
                 f"If it is yours for something else, choose another name: {ME} setup --worker <name>\n"
                 f"If it is Tapey from another computer, take it over: {ME} setup --reuse (the pages from there go offline)")
         sub, new = subdomain(acc, key, a.subdomain)
+        host = f"{name}.localhost:{sub}" if API.startswith("http://") else f"{name}.{sub}.workers.dev"
+        moving = not first and name != before["host"].split(".")[0]
+        if moving:
+            print(f"\nPreparing https://{host} …", flush=True)
+            open_door(acc, key, name)
+            if not answers(f"{'http' if API.startswith('http://') else 'https'}://{host}/", 401):
+                die(f"the new address {host} doesn't answer everywhere yet, so your pages stay where they are.\nRun the same command again in a few minutes")
     except CloudflareError as e:
         die(str(e))
 
     write_atomic(TOKEN_FILE, key)
     write_atomic(CONFIG_FILE, json.dumps(CONFIG, ensure_ascii=False))
-    host = f"localhost:{sub}" if API.startswith("http://") else f"{CONFIG['worker']}.{sub}.workers.dev"
-    write_atomic(CONF / "account.json", json.dumps({"id": acc, "host": host}))
+    move = {"before": before["host"], "moved": int(time.time())} if moving else {k: before[k] for k in ("before", "moved") if k in before}
     print("\nPutting it online …", flush=True)
     try:
         with lock():
-            base = deploy(load())
-    except SystemExit:
+            write_atomic(CONF / "account.json", json.dumps({"id": acc, "host": host, **move}))
+            try:
+                base = deploy(load())
+            except BaseException:
+                write_atomic(CONF / "account.json", json.dumps(before))
+                raise
+    except BaseException:
         if first:
-            (CONF / "account.json").unlink()
+            (CONF / "account.json").unlink(missing_ok=True)
         raise
     if new and not base.startswith("http://"):
         wait_for_dns(host)
-    good = 0
-    for n in range(150):  # one answer is not enough: other servers may not know the address yet
-        good = good + 1 if fetch(f"{base}/")[0] == 401 else 0
-        if good == 5:
-            break
-        wait(n, 1 if good else 2)
-    else:
+    if not answers(f"{base}/_move" if move else f"{base}/", 200 if move else 401):
         die(f"everything is set up, only the new address {base} doesn't answer everywhere yet.\nTry again in a few minutes: {ME} setup")
     print(f"Ready: {base}")
+    if moving:
+        return print(f"Your pages have moved. Older links lead to the same places, and your devices stay signed in.\n"
+                     f"To take it back: {ME} setup --worker {before['host'].split('.')[0]}")
 
     tell_agents(a.agents)
     if sys.stdin.isatty():
@@ -1129,7 +1182,7 @@ def main():
             p.add_argument("--token-file", help="file with the Cloudflare token; also read from CLOUDFLARE_API_TOKEN")
             p.add_argument("--account", help="Cloudflare account ID, if the token reaches several")
             p.add_argument("--subdomain", help="your workers.dev name, if the account has none yet")
-            p.add_argument("--worker", help=f"name of the Worker (default: {CONFIG['worker']})")
+            p.add_argument("--worker", metavar="NAME", help="the name your links begin with; later it moves your pages there, and older links keep working")
             p.add_argument("--reuse", action="store_true", help="take over an existing Worker of that name")
             p.add_argument("--agents", action="store_true", help="add the agent rule without asking")
         if sys.argv[1] == "comments":

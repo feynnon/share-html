@@ -2,8 +2,9 @@
 """The one test that needs a real Cloudflare account: python3 test-real.py --token-file <file> [--account <id>]
 
 It creates a Worker named tapey-test, publishes, comments, publishes again, and deletes
-that Worker. Then once more, starting from a Worker made by Wrangler. It stops if tapey-test
-exists already, uses folders of its own, and touches nothing else on the account.
+that Worker. In between the pages move to a second address, tapey-test-front, and back; that
+Worker is deleted too. Then once more, starting from a Worker made by Wrangler. It stops if one
+of the two exists already, uses folders of its own, and touches nothing else on the account.
 """
 import argparse, importlib.util, json, os, re, shutil, sys, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
@@ -15,7 +16,7 @@ cloud = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cloud)
 ok, get = cloud.ok, cloud.get
 
-WORKER = "tapey-test"
+WORKER, FRONT = "tapey-test", "tapey-test-front"
 API = os.environ.get("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4")  # test-cloud.py brings its own
 if WORKER in ("share", "tapey") or not WORKER.endswith("-test"):
     sys.exit("this test only runs on a Worker of its own")
@@ -102,8 +103,14 @@ def main():
     def names():
         return {w["id"] for w in call(scripts, token)}
     before = names()
-    if WORKER in before:
-        sys.exit(f"there is a Worker named {WORKER} already. Look at it, and delete it yourself if it is a leftover")
+    for name in {WORKER, FRONT} & before:
+        sys.exit(f"there is a Worker named {name} already. Look at it, and delete it yourself if it is a leftover")
+
+    def clean():
+        for name in (FRONT, WORKER):  # the one in front first
+            if name in names():
+                call(f"{scripts}/{name}?force=true", token, "DELETE")
+                print(f"deleted: {name}")
 
     tmp, made = Path(tempfile.mkdtemp()), False
     try:
@@ -120,14 +127,12 @@ def main():
                 print(f"{start}: stopped here")
             if watch:
                 watch.report(150 if API.startswith("https") else 1)
-            if WORKER in names():
-                call(f"{scripts}/{WORKER}?force=true", token, "DELETE")
+            clean()
             made = False
             ok(f"{start}: {WORKER} is gone, the other Workers are there", wait_for(lambda: names() == before), names())
     finally:
-        if made and WORKER in names():
-            call(f"{scripts}/{WORKER}?force=true", token, "DELETE")
-            print(f"cleaned up: {WORKER}")
+        if made:
+            clean()
         shutil.rmtree(tmp, ignore_errors=True)
     print("ALL OK" if not cloud.bad else f"{cloud.bad} FAILED")
     sys.exit(bool(cloud.bad))
@@ -175,8 +180,47 @@ def life(me, start, token_file, account, scripts, token):
     check("address on, previews off", address["enabled"] and not address["previews_enabled"], address)
     settings = call(f"{scripts}/{WORKER}/script-settings", token)
     check("visits are not logged", not (settings.get("observability") or {}).get("enabled"), settings)
+    if start == "new":
+        move(me, url, key, check, ("--token-file", token_file, "--account", account))
     code, out = me.share("rm", url)
     check("page offline", code == 0, out)
+
+
+def move(me, old, key, check, who):
+    """To a second address and back: links, comments and the sign-in come along."""
+    def jump(url, cookies=()):
+        """Opens an address like a browser, without following: where it leads, and the cookies it sets."""
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a):
+                return None
+        headers = {"User-Agent": "tapey-test/1", "Sec-Fetch-Mode": "navigate", "Cookie": "; ".join(f"{k}={v}" for k, v in dict(cookies).items())}
+        try:
+            r = urllib.request.build_opener(Stay).open(urllib.request.Request(url, headers=headers), timeout=20)
+        except urllib.error.HTTPError as e:
+            r = e
+        with r:
+            on = re.search(r'location\.replace\("(.*?)"', r.read().decode())
+            return r.headers.get("Location") or (on[1] if on else ""), dict(c.split(";")[0].split("=", 1) for c in r.headers.get_all("Set-Cookie") or [])
+    new = old.replace(WORKER, FRONT, 1)
+    base, slug = new.split("/")[2], new.split("/")[3]
+    code, out = me.share("setup", *who, "--worker", FRONT)
+    check("moved to a second address", code == 0 and base in out, out)
+    to, cookies = jump(old + "?a=1", {"__Host-share": key})
+    check("an old link leads to it", to == f"https://{base}/_move?to=%2F{slug}%2F%3Fa%3D1", to)
+    ok("new: with the sign-in in a cookie, not in the address", key in cookies.get("__Secure-share-move", "") and key not in to, to)
+    if API.startswith("https"):  # the stand-in's address is http
+        to, cookies = jump(to, cookies)
+        check("the sign-in comes along", to == new + "?a=1" and cookies.get("__Host-share") == key, to)
+    check("strangers stay out there too, the owner gets in", get(new, key)[0] == 200 and get(new + "notes.txt", key)[0] == 200 and "third" in get(old)[1])
+    check("a page still open at the old address can comment", cloud.guest_says(old, "from an open page") == 200 and cloud.guest_says(new, "from the new one") == 200)
+    code, out = me.share("comments", old)
+    check("all comments are there", code == 0 and all(t in out for t in ("please keep me", "from an open page", "from the new one")), out)
+    code, out = me.share(me.dir / "report.html")
+    check("the next version is at the new address", code == 0 and out.split()[0] == new, out)
+    code, out = me.share("setup", *who, "--worker", WORKER)
+    check("taken back", code == 0 and wait_for(lambda: jump(new)[0].split("/")[2:3] == old.split("/")[2:3]), out)
+    code, out = me.share(me.dir / "report.html")
+    check("and the old address again", code == 0 and out.split()[0] == old, out)
 
 
 if __name__ == "__main__":

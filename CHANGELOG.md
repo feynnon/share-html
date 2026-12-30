@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- **Another name in your links:** `tapey setup --worker <name>` moves your pages to `https://<name>.….workers.dev`, for example from `share.` to `tapey.`. Older links lead to the same place, also to a section. Access rights, comments and signed-in devices stay, and so does what your pages keep in the browser. The same command with the old name takes it back. Until now `--worker` put an empty second copy online on an existing installation.
+
 ## 1.2.1 (2026-12-30)
 
 - **Esc cancels:** the Cancel button of a comment now shows its key, and Esc works from everywhere in the box. A comment you began at a passage is still there when you open the box again.

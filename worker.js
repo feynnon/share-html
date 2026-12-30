@@ -91,12 +91,13 @@ export class Store extends DurableObject {
   }
 }
 
-const sha256 = async (s) =>
-  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))]
-    .map((b) => b.toString(16).padStart(2, "0")).join("");
+const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+const sha256 = async (s) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
 
 const isOwnerKey = async (key, env) => !!key && (await sha256(key)) === env.OWNER_HASH;
-const cookieKey = (req) => (req.headers.get("Cookie") || "").match(/(?:^|;\s*)__Host-share=([^;]+)/)?.[1];
+const cookie = (req, name) => (req.headers.get("Cookie") || "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`))?.[1];
+const cookieKey = (req) => cookie(req, COOKIE);
+const signIn = (key) => `${COOKIE}=${key}; Path=/; Max-Age=${YEAR}; Secure; HttpOnly; SameSite=Lax`;
 const bearerKey = (req) => (req.headers.get("Authorization") || "").match(/^Bearer (.+)$/)?.[1];
 const styleOf = (slug) => (STYLES[slug] ? ` data-style="${encodeURIComponent(JSON.stringify(STYLES[slug]))}"` : "");
 const known = (slug) => typeof slug === "string" && Object.hasOwn(PAGES, slug);
@@ -189,6 +190,87 @@ async function api(req, env, url) {
   return json({ error: "no" }, 404);
 }
 
+// ---------- after a move to another name (`tapey setup --worker <name>`) ----------
+// This Worker then answers at two addresses: HOME, and BEFORE, where older links point. Without a move neither is set.
+// At BEFORE only people who open a page are sent on; pages still open there, their pictures and scripts work as before.
+// Two things belong to an address and are taken along on the way, at MOVE:
+// - The sign-in. For browsers both addresses are one site, <account>.workers.dev, so BEFORE hands it over in a cookie
+//   that only MOVE gets, for a minute. No script can read it, and it is in no address and no page.
+// - What pages keep in the browser themselves (localStorage). It travels behind the # of the address, which browsers never
+//   send anywhere, and encrypted, because they may note addresses down. The same cookie has the key, so nobody else can
+//   put something there either. (Safari allows no shorter way: a frame gets an empty storage, window.name is emptied.)
+// Whoever comes to HOME first is sent to BEFORE and back, once per move. ASKED remembers that, also for strangers.
+const MOVE = "/_move", PASS = "__Secure-share-move", ASKED = "__Host-share-asked", STAY = "_asked";
+
+async function moved(req, env, url, owner) {
+  const page = req.headers.get("Sec-Fetch-Mode") === "navigate", home = `https://${env.HOME}`;
+  const answer = (cookies, body, location) => { // nothing here may be remembered: a move can be taken back
+    const res = harden(new Response(body, { status: location ? 302 : 200, headers: location ? { Location: location } : { "Content-Type": "text/html; charset=utf-8" } }), NO_STORE);
+    for (const c of cookies) res.headers.append("Set-Cookie", c);
+    return res;
+  };
+  const pass = (value, seconds) => `${PASS}=${value}; Domain=${env.HOME.replace(/^[^.]*\.|:\d+$/g, "")}; Path=${MOVE}; Max-Age=${seconds}; Secure; HttpOnly; SameSite=Lax`;
+  const asked = `${ASKED}=${env.MOVED}; Path=/; Max-Age=${YEAR}; Secure; HttpOnly; SameSite=Lax`;
+
+  if (url.host !== env.HOME) {
+    if (!page || /^\/_(api\/|ui\.js)/.test(url.pathname)) return null;
+    const passing = url.pathname === MOVE, box = hex(crypto.getRandomValues(new Uint8Array(32)));
+    const to = `${home}${MOVE}?${passing ? "asked&" : ""}to=${encodeURIComponent(passing ? url.searchParams.get("to") || "/" : url.pathname + url.search)}`;
+    return answer([pass(`${box}.${owner ? cookieKey(req) : ""}`, 60)], stepHtml(to, `leave("${box}")`));
+  }
+  if (url.pathname === MOVE) {
+    let to = new URL(home);
+    try { to = new URL(url.searchParams.get("to") || "/", home); } catch {}
+    if (to.origin !== home || to.pathname === MOVE) to = new URL(home); // only ever to a page of our own
+    to.hash = "";
+    // Asked, but nothing remembered it: this browser takes no cookies, and must not go round in circles.
+    if (url.searchParams.has("asked") && cookie(req, ASKED) !== env.MOVED) to.search += `${to.search ? "&" : "?"}${STAY}`;
+    const [, box = "", key] = /^([\da-f]{64})\.(.*)$/.exec(cookie(req, PASS)) ?? [];
+    return answer([asked, pass("", 0), ...((await isOwnerKey(key, env)) ? [signIn(key)] : [])], stepHtml(to.href, `arrive("${box}")`));
+  }
+  if (!page || !env.BEFORE || url.pathname.startsWith("/_") || cookie(req, ASKED) === env.MOVED || url.searchParams.has(STAY)) return null;
+  return answer([asked], null, `https://${env.BEFORE}${MOVE}?asked&to=${encodeURIComponent(url.pathname + url.search)}`);
+}
+
+// AGREED holds a fingerprint of each value as both addresses last had it. A value is only replaced if nobody has
+// changed it here since then, so an old link never brings back an old state, and after taking a move back the newer one counts.
+const stepHtml = (to, what) => `<!doctype html><meta charset="utf-8"><title>…</title><style>:root{color-scheme:light dark}</style>
+<noscript><meta http-equiv="refresh" content="0;url=${to.replaceAll("&", "&amp;")}"></noscript>
+<script>
+const AGREED="share-agreed";let hash=location.hash;
+const all=(s)=>Array.from({length:s.length},(_,i)=>[s.key(i),s.getItem(s.key(i))]);
+const print=(s)=>{let a=1,b=7;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);a=Math.imul(a^c,2654435761);a^=a>>>15;b=Math.imul(b^c,1597334677);b^=b>>>13}return[a>>>0,b>>>0,s.length].join()};
+const prints=(s)=>new Map(Object.entries(JSON.parse(s||"{}")));
+const key=(box)=>crypto.subtle.importKey("raw",Uint8Array.from(box.match(/../g),(x)=>parseInt(x,16)),"AES-GCM",false,["encrypt","decrypt"]);
+const through=(bytes,by)=>new Response(new Blob([bytes]).stream().pipeThrough(by));
+const leave=async(box)=>{
+  const kept=all(localStorage),tab=all(sessionStorage),big=[...kept,...tab].sort((a,b)=>b[1].length-a[1].length);let small;if(!big.length)return;
+  // Browsers don't open an address much longer than a million letters. What is too much stays behind, the biggest first; its name goes along.
+  while((small=await through(JSON.stringify({kept,tab}),new CompressionStream("gzip")).arrayBuffer()).byteLength>700000)
+    if(big.length)big.splice(0,Math.ceil(big.length/4)).forEach((one)=>one.pop());else return;
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const shut=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},await key(box),small));
+  let s="";for(const part of[iv,shut])for(let i=0;i<part.length;i+=9000)s+=String.fromCharCode(...part.subarray(i,i+9000));
+  hash="#~"+btoa(s)+"~"+hash;
+};
+const arrive=async(box)=>{
+  const sent=/^#~([A-Za-z0-9+/=]+)~(.*)$/.exec(hash);if(!sent)return;
+  hash=sent[2];history.replaceState(null,"",hash||location.pathname);
+  const all=Uint8Array.from(atob(sent[1]),(c)=>c.charCodeAt(0)),open=await crypto.subtle.decrypt({name:"AES-GCM",iv:all.slice(0,12)},await key(box),all.slice(12));
+  const{kept,tab}=await through(open,new DecompressionStream("gzip")).json();
+  for(const[k,v]of tab)if(v!==undefined&&sessionStorage.getItem(k)===null)sessionStorage.setItem(k,v);
+  const there=new Map(kept),theirs=prints(there.get(AGREED)),ours=prints(localStorage.getItem(AGREED));there.delete(AGREED);
+  for(const[k,v]of there){
+    if(v===undefined)continue;
+    const here=localStorage.getItem(k),now=here===null?null:print(here),next=print(v);
+    try{if(now===null?ours.get(k)!==next:now!==next&&(now===ours.get(k)||now===theirs.get(k)))localStorage.setItem(k,v);ours.set(k,next)}catch{}
+  }
+  for(const[k,p]of theirs){const here=localStorage.getItem(k);if(!there.has(k)&&here!==null&&print(here)===p)localStorage.removeItem(k)}
+  if(ours.size)localStorage.setItem(AGREED,JSON.stringify(Object.fromEntries(ours)));
+};
+${what}.catch(()=>{}).then(()=>location.replace(${JSON.stringify(to)}+hash)); // storage can be blocked or full; the page comes first
+</script>`;
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -197,12 +279,16 @@ export default {
       return harden(new Response(UI, { headers: { "Content-Type": "text/javascript; charset=utf-8" } }), "no-cache");
     if (url.pathname.startsWith("/_api/"))
       return api(req, env, url).catch((e) => { console.error(e); return json({ error: "store" }, 503); });
+    if (env.HOME && req.method === "GET") {
+      const res = await moved(req, env, url, await isOwnerKey(cookieKey(req), env));
+      if (res) return res;
+    }
     if (url.pathname === "/_login") {
       if (req.method !== "POST") return loginPage(200, req, env);
       const key = (await req.text()).slice(0, 200);
       if (!(await isOwnerKey(key, env))) return harden(new Response("no", { status: 403 }), NO_STORE);
       return harden(new Response("ok", { headers: {
-        "Set-Cookie": `${COOKIE}=${key}; Path=/; Max-Age=${YEAR}; Secure; HttpOnly; SameSite=Lax` } }), NO_STORE);
+        "Set-Cookie": signIn(key) } }), NO_STORE);
     }
     if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
 

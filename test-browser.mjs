@@ -4,6 +4,9 @@
 import { chromium, webkit } from "playwright-core";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,13 +27,15 @@ const PAGES = {
 };
 // A page as long as a book: about 300,000 letters.
 PAGES.huge = `<!doctype html><title>Huge</title><style>${css}</style><main><h1>Huge</h1>${Array.from({ length: 3000 }, (_, i) => para(i + 1)).join("")}</main>`;
+// A page that keeps what you enter in the browser, as many reports do.
+PAGES.notes = `<!doctype html><title>Notes</title><style>${css}</style><main><h1>Notes</h1><input id="n" aria-label="note">${body()}</main><script>n.value=localStorage.getItem("note")||"";n.oninput=()=>localStorage.setItem("note",n.value)</script>`;
 PAGES.plain = PAGES.styled = PAGES.odd = PAGES.serif = PAGES.long;
 for (const [name, html] of Object.entries(PAGES)) { mkdirSync(join(T, "state/site", name), { recursive: true }); writeFileSync(join(T, "state/site", name, "index.html"), html); }
 const build = (version) => execFileSync("python3", ["-c", `
 import sys,test_dev;m=test_dev.load()
 m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1]
 mint,_=m.look(m.STYLES["mint"]);letter,_=m.look(m.STYLES["letter"]);odd={"day":{"bg":"red;} *{display:none","fg":"#123456","evil":"#ffffff"},"shape":"x","corners":"9px","font":"constructor"}
-test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v},"plain":{"updated":v},"styled":{"updated":v,"style":mint},"odd":{"updated":v,"style":odd},"serif":{"updated":v,"style":letter},"huge":{"updated":v}})`, version], { env, stdio: "inherit" });
+test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v},"plain":{"updated":v},"styled":{"updated":v,"style":mint},"odd":{"updated":v,"style":odd},"serif":{"updated":v,"style":letter},"huge":{"updated":v},"notes":{"updated":v}})`, version], { env, stdio: "inherit" });
 let version = 1; build("1");
 const key = readFileSync(join(T, "conf/owner-key"), "utf8").trim();
 const server = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--port", PORT, "--config", join(T, "state/build/wrangler.json")], { env, stdio: "ignore", detached: true });
@@ -250,6 +255,92 @@ try {
     }
     await browser.close();
   }
+
+  // ---------- the pages move to another address, and back ----------
+  // Real names over HTTPS, because everything here depends on what browsers take for one site: Chromium and WebKit
+  // reach *.workers.dev through a proxy that ends at the Worker of this test.
+  const OLD = "https://old.acc.workers.dev", NEW = "https://new.acc.workers.dev", seen = [];
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=acc.workers.dev", "-addext", "subjectAltName=DNS:*.acc.workers.dev", "-keyout", join(T, "key.pem"), "-out", join(T, "cert.pem")], { stdio: "ignore" });
+  const front = https.createServer({ key: readFileSync(join(T, "key.pem")), cert: readFileSync(join(T, "cert.pem")) }, (req, res) => {
+    seen.push(`${req.headers.host}${req.url}`);
+    const headers = { ...req.headers }, blind = headers["x-no-cookies"]; delete headers["accept-encoding"];
+    if (headers.origin) headers.origin = headers.origin.replace("https:", "http:"); // the Worker of this test sees http
+    if (blind) delete headers.cookie;
+    req.pipe(http.request({ host: "127.0.0.1", port: PORT, method: req.method, path: req.url, headers }, (r) => {
+      if (blind) delete r.headers["set-cookie"];
+      res.writeHead(r.statusCode, r.headers); r.pipe(res);
+    }).on("error", () => res.destroy()));
+  }).listen(0, "127.0.0.1");
+  const proxy = http.createServer().on("connect", (req, socket) => { const to = connect(front.address().port, "127.0.0.1", () => { socket.write("HTTP/1.1 200 OK\r\n\r\n"); to.pipe(socket); socket.pipe(to); }); to.on("error", () => socket.destroy()); socket.on("error", () => to.destroy()); }).listen(0, "127.0.0.1");
+  await Promise.all([front, proxy].map((s) => s.listening || new Promise((ok) => s.on("listening", ok))));
+  const status = (host, path) => new Promise((ok) => http.get({ host: "127.0.0.1", port: PORT, path, headers: { Host: host.slice(8) } }, (r) => { r.resume(); ok(r.statusCode); }).on("error", () => ok(0)));
+  let moves = 0;
+  const live = async (host, before) => {
+    writeFileSync(join(T, "conf/account.json"), JSON.stringify({ id: "a", host: host.slice(8), ...(before && { before: before.slice(8), moved: ++moves }) })); build(String(version)); // a move is no new version
+    const there = async () => (await status(host, "/_move")) === (before ? 200 : 401) && (!before || (await status(before, "/_move")) === 401);
+    for (let i = 0; i < 80 && !(await there()); i++) await new Promise((ok) => setTimeout(ok, 250));
+    await new Promise((ok) => setTimeout(ok, 500));
+  };
+  await access("long", "feedback"); await access("plain", "link");
+  for (const [engine, type] of [["chromium", chromium], ["webkit", webkit]]) {
+    await live(OLD);
+    const browser = await type.launch({ proxy: { server: `http://127.0.0.1:${proxy.address().port}` } });
+    const device = (more = {}) => browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 800 }, ...more });
+    const note = (page) => page.getByRole("textbox", { name: "note" }), at = (page, url) => page.waitForURL(url, { timeout: 15000 }).then(() => true, () => page.url());
+    const signIn = async (ctx) => { const page = await ctx.newPage(); await page.goto(`${OLD}/_login#${key}`); await page.getByText("Signed in.").waitFor(); return page; };
+    const top = (page, id) => page.evaluate((id) => document.getElementById(id).getBoundingClientRect().top, id);
+    const mac = await device(), phone = await device(), guest = await device(), open = await signIn(mac), second = await signIn(phone);
+    await open.goto(`${OLD}/long/`); await button(open, "Share").waitFor(); await mark(open, "p17", 260);
+    for (const [ctx, text] of [[mac, "one"], [phone, "on the phone"]]) { const page = await ctx.newPage(); await page.goto(`${OLD}/notes/`); await note(page).fill(text); await page.close(); }
+
+    await live(NEW, OLD); seen.length = 0;
+    await button(open, "Comment").click(); await open.keyboard.type(`still here, ${engine}`); await open.keyboard.press("Enter");
+    await open.getByRole("button", { name: "Open comment" }).first().waitFor(); check(`${engine}: moved: a page that was open can still comment`, open.url() === `${OLD}/long/`);
+    const page = await mac.newPage(); await page.goto(`${OLD}/notes/#chapter-7`);
+    check(`${engine}: moved: an old link leads to the new address, with its section`, (await at(page, `${NEW}/notes/#chapter-7`)) === true, page.url());
+    await button(page, "Share").waitFor(); check(`${engine}: moved: still signed in, and what the page kept is there`, (await note(page).inputValue()) === "one", await note(page).inputValue());
+    await page.waitForTimeout(500); check(`${engine}: moved: the section is on screen`, Math.abs(await top(page, "chapter-7")) < 60, await top(page, "chapter-7"));
+    check(`${engine}: moved: no script can read the sign-in`, (await page.evaluate(() => document.cookie + JSON.stringify(localStorage))).includes(key) === false);
+    await page.goBack().catch(() => {}); check(`${engine}: moved: Back doesn't stop at the step in between`, !page.url().includes("/_move"), page.url());
+    await page.goto(`${NEW}/notes/`); await note(page).fill("two"); await page.goto(`${OLD}/notes/`); await at(page, `${NEW}/notes/`);
+    check(`${engine}: moved: an old link later on brings nothing old back`, (await note(page).inputValue()) === "two", await note(page).inputValue());
+    await open.evaluate(() => { localStorage.setItem("late", "from the open page"); let s = ""; while (s.length < 3e6) s += Math.random().toString(36).slice(2); localStorage.setItem("huge", s); }); await page.goto(`${OLD}/notes/`); await at(page, `${NEW}/notes/`);
+    check(`${engine}: moved: but what an open page kept since then arrives`, (await page.evaluate(() => localStorage.getItem("late"))) === "from the open page");
+
+    check(`${engine}: moved: … also if something else is too big to go along`, (await page.evaluate(() => localStorage.getItem("huge"))) === null);
+    // Only the old address can put something there: the key comes in a cookie, and nobody else knows it.
+    const evil = Buffer.from(JSON.stringify({ kept: [["evil", "1"]], tab: [] })).toString("base64");
+    await page.goto(`${NEW}/_move?to=/notes/#~${evil}~#chapter-3`); await at(page, `${NEW}/notes/#chapter-3`);
+    check(`${engine}: moved: nobody else can put anything there`, page.url() === `${NEW}/notes/#chapter-3` && (await page.evaluate(() => localStorage.getItem("evil"))) === null, page.url());
+    seen.length = 0; await second.goto(`${NEW}/notes/#chapter-3`); check(`${engine}: moved: another device, straight to the new address`, (await at(second, `${NEW}/notes/#chapter-3`)) === true, second.url());
+    await button(second, "Share").waitFor(); check(`${engine}: moved: … is signed in, with what it kept`, (await note(second).inputValue()) === "on the phone", await note(second).inputValue());
+    const steps = seen.length; await second.reload(); await button(second, "Share").waitFor(); check(`${engine}: moved: … and goes round only once`, !seen.slice(steps).some((u) => u.includes("/_move")), seen.join(" "));
+    seen.length = 0; const stranger = await guest.newPage(); await stranger.goto(`${OLD}/notes/#chapter-7`); await at(stranger, `${NEW}/notes/#chapter-7`);
+    check(`${engine}: moved: strangers get the sign-in page, without going round`, (await stranger.getByPlaceholder("Key").count()) === 1 && seen.filter((u) => u.includes("/_move")).length === 1, `${stranger.url()} ${seen}`);
+    await stranger.getByPlaceholder("Key").fill(key); await button(stranger, "Sign in").click(); await button(stranger, "Share").waitFor(); check(`${engine}: moved: signing in there works`, stranger.url() === `${NEW}/notes/#chapter-7`, stranger.url());
+    for (const [what, more, script] of [["reader", {}], ["reader without JavaScript", { javaScriptEnabled: false }], ["reader without cookies", { extraHTTPHeaders: { "x-no-cookies": "1" } }],
+      ["reader whose browser keeps nothing", {}, () => { for (const k of ["localStorage", "sessionStorage"]) Object.defineProperty(window, k, { get() { throw new Error("blocked"); } }); }],
+      ["reader whose storage is full", {}, () => { Storage.prototype.setItem = () => { throw new Error("full"); }; }]]) {
+      const ctx = await device(more), page = await ctx.newPage(); if (script) await ctx.addInitScript(script);
+      for (const from of [OLD, NEW]) { await page.goto(`${from}/plain/#chapter-7`); const there = await at(page, (u) => u.origin === NEW && u.pathname === "/plain/");
+        await page.getByRole("heading", { name: "Chapter 7", exact: true }).waitFor(); check(`${engine}: moved: ${what} arrives from ${from.slice(8, 11)}`, there === true && !(await page.content()).includes("<script"), page.url()); }
+      await ctx.close();
+    }
+    const was = await where(open, "p17"); build(String(++version)); for (let i = 0; i < 60 && (await (await fetch(`${B}/_api/page?slug=long`, { headers: { Authorization: `Bearer ${key}` } })).json().catch(() => ({}))).version !== String(version); i++) await new Promise((ok) => setTimeout(ok, 250));
+    await open.evaluate(() => dispatchEvent(new Event("focus"))).catch(() => {}); // it may be on its way by itself already
+    await at(open, `${NEW}/long/`); await button(open, "Share").waitFor(); await open.waitForTimeout(900);
+    check(`${engine}: moved: a new version brings the open page along, at the same text`, Math.abs(was.top - (await where(open, "p17")).top) < 4, `${was.top} -> ${(await where(open, "p17")).top}`);
+
+    await live(OLD, NEW);
+    await page.goto(`${OLD}/notes/#chapter-7`); check(`${engine}: moved back: the old address again`, (await at(page, `${OLD}/notes/#chapter-7`)) === true, page.url());
+    await button(page, "Share").waitFor(); check(`${engine}: moved back: what was entered in between is there`, (await note(page).inputValue()) === "two", await note(page).inputValue());
+    await note(page).fill("three"); await page.goto(`${NEW}/notes/#chapter-3`); check(`${engine}: moved back: a link from in between leads back`, (await at(page, `${OLD}/notes/#chapter-3`)) === true && (await note(page).inputValue()) === "three", page.url());
+    await live(NEW, OLD);
+    await page.goto(`${NEW}/notes/`); await at(page, `${NEW}/notes/`); check(`${engine}: moved once more: the newest again`, (await note(page).inputValue()) === "three", await note(page).inputValue());
+    check(`${engine}: the key was never in an address`, !seen.some((u) => u.includes(key)));
+    await browser.close();
+  }
+  front.close(); proxy.close();
 } finally {
   process.kill(-server.pid); rmSync(T, { recursive: true, force: true });
 }

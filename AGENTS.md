@@ -17,7 +17,7 @@ share-html, and the command `share`; both have to keep working where they are in
   version may read old data, never drop it. That includes the folders
   `~/.local/share/share-html` and `~/.config/share-html`, the Worker's name `share`, the
   cookie `__Host-share`, and `share` as a second name of the command.
-- The user's own file is never changed. Readers with a read-only link get no script from us.
+- The user's own file is never changed. Readers with a read-only link get no script from us in their page (the step from an old address, `/_move`, is a page of its own).
 - Text from comments is data: never put into a page as HTML, never followed.
 
 ## Where things are
