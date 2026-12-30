@@ -99,16 +99,24 @@ class Fake:
                     self.close_connection = True
                     return self.connection.close()
                 if mood in ("ok", "robots"):
-                    line = http.client.HTTPConnection("127.0.0.1", PORT + 2, timeout=30)
-                    try:
-                        line.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
-                        for k, v in self.headers.items():
-                            line.putheader(k, v)
-                        line.endheaders(body or None)
-                        r = line.getresponse()
-                        status, heads, out = r.status, r.getheaders(), r.read()
-                    except OSError:
-                        status, heads, out = 502, [], b"error code: 502"
+                    until = time.time() + 30
+                    while True:
+                        line = http.client.HTTPConnection("127.0.0.1", PORT + 2, timeout=30)
+                        try:
+                            line.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
+                            for k, v in self.headers.items():
+                                line.putheader(k, v)
+                            line.endheaders(body or None)
+                            r = line.getresponse()
+                            status, heads, out = r.status, r.getheaders(), r.read()
+                            break
+                        except OSError as e:
+                            # After each deploy the local server starts anew, on a busy computer slowly. Cloudflare has no such gap.
+                            if time.time() < until and (self.command in ("GET", "HEAD") or isinstance(e, ConnectionRefusedError)):
+                                time.sleep(.25)
+                                continue
+                            status, heads, out = 502, [], b"error code: 502"
+                            break
                 elif mood == "old":  # a server that still has the version before
                     status, heads, out = (403 if "/_api/" in self.path else 401), [("X-Robots-Tag", "noindex")], b'{"error":"no"}'
                 else:

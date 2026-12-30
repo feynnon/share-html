@@ -1,5 +1,8 @@
 name: test
-on: [push, pull_request]
+on:
+  push:
+    branches: ["**"]  # not again for the tag of a release
+  pull_request:
 permissions:
   contents: read
 jobs:

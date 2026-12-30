@@ -3,7 +3,7 @@
 // Browsers: npx playwright-core install chromium webkit
 import { chromium, webkit } from "playwright-core";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { connect } from "node:net";
@@ -38,7 +38,8 @@ mint,_=m.look(m.STYLES["mint"]);letter,_=m.look(m.STYLES["letter"]);odd={"day":{
 test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v},"plain":{"updated":v},"styled":{"updated":v,"style":mint},"odd":{"updated":v,"style":odd},"serif":{"updated":v,"style":letter},"huge":{"updated":v},"notes":{"updated":v}})`, version], { env, stdio: "inherit" });
 let version = 1; build("1");
 const key = readFileSync(join(T, "conf/owner-key"), "utf8").trim();
-const server = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--port", PORT, "--config", join(T, "state/build/wrangler.json")], { env, stdio: "ignore", detached: true });
+const said = openSync(join(T, "server.log"), "a");
+const server = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--port", PORT, "--config", join(T, "state/build/wrangler.json")], { env, stdio: ["ignore", said, said], detached: true });
 for (let i = 0; i < 80 && !(await fetch(`${B}/robots.txt`).catch(() => null)); i++) await new Promise((ok) => setTimeout(ok, 500));
 const access = (slug, who) => fetch(`${B}/_api/access`, { method: "PUT", headers: { Authorization: `Bearer ${key}` }, body: JSON.stringify({ slug, access: who }) });
 
@@ -342,6 +343,8 @@ try {
   }
   front.close(); proxy.close();
 } finally {
-  process.kill(-server.pid); rmSync(T, { recursive: true, force: true });
+  if (server.exitCode !== null || server.signalCode) console.log(`The local server died (${server.exitCode ?? server.signalCode}). It said:\n${readFileSync(join(T, "server.log"), "utf8").slice(-3000)}`);
+  try { process.kill(-server.pid); } catch {} // it mustn't hide what went wrong above
+  rmSync(T, { recursive: true, force: true });
 }
 console.log(failed ? `${failed} FAILED` : "ALL OK"); process.exit(failed ? 1 : 0);
