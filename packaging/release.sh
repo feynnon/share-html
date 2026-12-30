@@ -4,6 +4,7 @@
 #   1. version in package.json, "Next" in CHANGELOG.md gets number and date, commit and tag
 #   2. GitHub release with the package
 #   3. formula and a line in the README of the Homebrew tap
+#   4. npm: the tag starts .github/workflows/npm.yml; this waits until the version is there
 # --dry-run does all of it except the pushes and the release, and shows the result.
 set -euo pipefail
 VERSION=${1:?which version? e.g. packaging/release.sh 1.1.0}; DRY=${2:-}
@@ -54,4 +55,7 @@ if name not in t:
     open("README.md", "w").write(t)
 P
 git add -A; git commit -qm "$NAME $VERSION"; git show --format=%s HEAD; push "$T/tap" origin HEAD
-[ -n "$DRY" ] || echo "Released. Look at it as a new user: brew update && brew info feynnon/tap/$NAME"
+[ -z "$DRY" ] || exit 0
+for _ in $(seq 40); do curl -sf -o /dev/null "https://registry.npmjs.org/@feynnon%2f$NAME/$VERSION" && ON_NPM=1 && break; sleep 15; done  # npm took minutes to show the first one
+echo "Released. Look at it as a new user: brew update && brew info feynnon/tap/$NAME"
+[ -n "${ON_NPM:-}" ] || { echo "But $NAME $VERSION is not on npm yet: gh run list --repo $REPO --workflow npm.yml"; exit 1; }

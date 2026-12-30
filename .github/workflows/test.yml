@@ -13,6 +13,9 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci
+      - run: |  # what npm gets: packed, installed, and it starts
+          npm install -g "$(npm pack --silent --pack-destination "$RUNNER_TEMP" | sed "s|^|$RUNNER_TEMP/|")"
+          tapey --version | grep -F "$(node -p 'require("./package.json").version')" && share --version && npm uninstall -g @feynnon/tapey
       - run: PATH=/usr/bin:$PATH ./test.sh && PATH=/usr/bin:$PATH python3 test-cloud.py  # the system Python, on macOS the oldest one we support
       - run: npx playwright-core install --with-deps chromium webkit && node test-browser.mjs
         if: matrix.os == 'ubuntu-latest'

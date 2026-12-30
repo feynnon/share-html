@@ -1,0 +1,22 @@
+# Puts a released version on npm. No token anywhere: npm trusts this file of this repository
+# (npm trust list @feynnon/tapey). The name of the file is part of that, so it stays npm.yml.
+name: npm
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+  id-token: write  # says to npm who we are
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, registry-url: "https://registry.npmjs.org", package-manager-cache: false }
+      - name: Only a version of main, under its own number
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          [ "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME" ]
+      - run: npm publish

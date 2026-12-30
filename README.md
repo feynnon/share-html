@@ -33,7 +33,7 @@ If your agents know about Tapey, delete that section from their instructions, su
 
 All Tapey needs is Python 3.9 or newer.
 
-- **npm:** `npm install -g github:feynnon/tapey`. The same line updates it, `npm uninstall -g tapey` removes it.
+- **npm:** `npm install -g @feynnon/tapey`. The same line updates it, `npm uninstall -g @feynnon/tapey` removes it.
 - **Source:** `git clone https://github.com/feynnon/tapey && ln -s "$PWD/tapey/tapey" ~/.local/bin/tapey`. `git pull` updates it.
 - **Windows:** inside [WSL](https://learn.microsoft.com/windows/wsl/install), one of the ways above.
 - **Through an agent**, paste this:
@@ -46,7 +46,7 @@ All Tapey needs is Python 3.9 or newer.
 
 That was Tapey's first name. Your pages, links, comments and signed-in devices stay, and so do your two folders (`~/.local/share/share-html`, `~/.config/share-html`) and your Worker `share`.
 
-With npm, remove the old package first: `npm uninstall -g share-html && npm install -g github:feynnon/tapey`. A Git checkout only needs `git pull`. In both, `share` works as before, so your agents need no change. Homebrew brings only `tapey`: if you change to it, write `tapey` instead of `share` in your agents' instructions.
+With npm, remove the old package first: `npm uninstall -g share-html && npm install -g @feynnon/tapey`. A Git checkout only needs `git pull`. In both, `share` works as before, so your agents need no change. Homebrew brings only `tapey`: if you change to it, write `tapey` instead of `share` in your agents' instructions.
 
 </details>
 

@@ -3,6 +3,7 @@
 ## Next
 
 - **Esc cancels:** the Cancel button of a comment now shows its key, and Esc works from everywhere in the box. A comment you began at a passage is still there when you open the box again.
+- **On npm:** `npm install -g @feynnon/tapey` installs and updates it. If you installed it from GitHub with npm, remove that one first: `npm uninstall -g tapey`.
 
 ## 1.2.0 (2026-12-29)
 

@@ -1,9 +1,15 @@
 {
-  "name": "tapey",
+  "name": "@feynnon/tapey",
   "version": "1.2.0",
   "description": "Put a local HTML page online with one command: private by default, with a share dialog and comments your coding agent can read. Free on your own Cloudflare account.",
   "license": "MIT",
-  "repository": "github:feynnon/tapey",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/feynnon/tapey.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "tapey": "tapey",
     "share": "tapey"
