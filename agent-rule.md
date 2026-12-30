@@ -1,6 +1,6 @@
 # Pages and reports: publish with `tapey`
 
-When you make an HTML page for the user (report, comparison, dashboard, explainer), write one self-contained HTML file into the project folder and run `tapey /abs/path/page.html`. Give the user the link it prints and the local path. Run it again after changes: the link stays the same.
+When you make an HTML page for the user (report, comparison, dashboard, explainer), write one self-contained HTML file into the project folder and run `tapey /abs/path/page.html`. Give the user the link it prints and the local path. Run it again after changes: the link stays the same. One page per topic: add to the page you have, and make a new one only for a new topic.
 
 - To point the user at one part of a page, link to its section: `tapey sections <link>` lists a link for every heading.
 - Pages are private: only the user's signed-in devices open them. Use `--link` (anyone with the link reads) or `--feedback` (reads and comments) only when the user asks to share that page.

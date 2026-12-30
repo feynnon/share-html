@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- **See which agent made which page:** Tapey now notes for each publish when it was and which agent, session and T3 Code thread it came from. `tapey ls --by` shows it, `tapey ls --json` has everything for your agent. It stays on your computer and begins with your next publish.
+- **Fewer pages about the same thing:** when an agent makes a new page although its thread or session already has some, the command names them and says how to continue one. The rule for agents says so too: one page per topic. If your agents have the rule already, replace it with what `tapey rule` prints.
+
 ## 1.3.0 (2026-12-30)
 
 - **Another name in your links:** `tapey setup --worker <name>` moves your pages to `https://<name>.….workers.dev`, for example from `share.` to `tapey.`. Older links lead to the same place, also to a section. Access rights, comments and signed-in devices stay, and so does what your pages keep in the browser. The same command with the old name takes it back. Until now `--worker` put an empty second copy online on an existing installation.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tapey: put a local HTML page online, private by default. See README.md."""
-import argparse, base64, colorsys, contextlib, getpass, hashlib, html, http.client, json, os, pwd, re, secrets, shutil
+import argparse, base64, colorsys, contextlib, getpass, hashlib, html, http.client, json, os, pwd, re, secrets, shlex, shutil
 import socket, subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request, webbrowser
 from html.parser import HTMLParser
 from pathlib import Path
@@ -44,6 +44,12 @@ TOKEN_URL = ("https://dash.cloudflare.com/profile/api-tokens?" + urllib.parse.ur
     "accountId": "*", "zoneId": "all", "name": "tapey"}))
 AGENTS = {"Claude Code": Path.home() / ".claude/CLAUDE.md", "Codex": Path.home() / ".codex/AGENTS.md",
           "OpenCode": Path.home() / ".config/opencode/AGENTS.md", "Gemini": Path.home() / ".gemini/GEMINI.md"}
+# What agents set for the commands they run: name, how to tell, session. Claude Code is last, because others set its mark too
+# or run inside it. Sources: docs/research/2026-12-30-agents.md
+CALLERS = (("Codex", "CODEX_THREAD_ID", "CODEX_SESSION_ID"), ("OpenCode", "OPENCODE", "OPENCODE_SESSION_ID"),
+           ("Cursor", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID"), ("Gemini", "GEMINI_CLI", None),
+           ("Copilot", "COPILOT_CLI", "COPILOT_AGENT_SESSION_ID"), ("Amp", "AMP_CURRENT_THREAD_ID", "AMP_CURRENT_THREAD_ID"),
+           ("Claude Code", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"))
 AUDIENCE = {"private": "private: only your own signed-in devices can open it",
             "link": "anyone with this link can read it",
             "feedback": "anyone with this link can read it and comment"}
@@ -711,6 +717,19 @@ def find(pages, ref):
     return next((s for s, p in pages.items() if p["source"] == path), None)
 
 
+def caller():
+    """Which agent, session and thread runs this command. Only these variables are ever read: others hold secrets."""
+    def value(name):
+        v = os.environ.get(name or "", "").strip()
+        return v if re.fullmatch(r"[\w.:/@-]{1,200}", v) and not SECRET.search(v.encode()) else None
+    agent, session = next(((n, value(s)) for n, mark, s in CALLERS if os.environ.get(mark)), (value("AI_AGENT"), None))
+    found = {"agent": agent, "session": session, "thread": value("T3CODE_THREAD_ID")}  # T3 Code: one thread, maybe several sessions
+    if session:
+        with contextlib.suppress(OSError):  # it may be gone
+            found["folder"] = os.getcwd()  # some agents continue a session only from its folder
+    return {k: v for k, v in found.items() if v}
+
+
 def cmd_publish(a):
     src = Path(a.path).expanduser().resolve()
     if not src.exists():
@@ -726,9 +745,10 @@ def cmd_publish(a):
         title = title_of(files, src)
         slug = slug or new_slug(title)
         flag = "link" if a.link else "feedback" if a.feedback else "private" if a.private else None
-        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        now, me = time.strftime("%Y-%m-%dT%H:%M:%S%z"), caller()
         pages[slug] = {"title": title, "source": str(src), "entry": entry,
-                       "created": old["created"] if old else now, "updated": now}
+                       "created": old["created"] if old else now, "updated": now,
+                       "published": [*(old or {}).get("published", []), {"at": now, **me}]}  # stays here: build() doesn't use it
         style = dress(pages[slug], src)
         target, backup = SITE / slug, STATE / "previous"
         shutil.rmtree(backup, ignore_errors=True)
@@ -764,6 +784,12 @@ def cmd_publish(a):
         print(f"{n} open comment{'s' * (n > 1)}: {ME} comments {url}")
     if many:
         print(f"links to its sections: {ME} sections {url}")
+    mine = [] if old else [p for s, p in sorted(pages.items(), key=lambda x: x[1]["updated"], reverse=True) if s != slug
+                           and any(me.get(k) and me[k] == e.get(k) for e in p.get("published", []) for k in ("thread", "session"))]
+    if mine:
+        where, first = "thread" if me.get("thread") else "session", shlex.quote(mine[0]["source"])
+        print(f"a new page; this {where} already has {len(mine)}: {', '.join(p['source'] for p in mine[:3])}{', …' * (len(mine) > 3)}")
+        print(f"same topic? {ME} rm {url}, then add to that file, or put this one in its place: {ME} {shlex.quote(str(src))} --update {first}")
 
 
 def cmd_rm(a):
@@ -791,13 +817,28 @@ def cmd_rm(a):
 def cmd_ls(a):
     pages = load()
     if not pages:
-        return
+        return print("[]") if a.json else None
     base, live = home(), site("GET", "overview")
+    if a.json:
+        return print(json.dumps([{
+            "link": f"{base}/{slug}/{urllib.parse.quote(p['entry'])}", "title": p["title"], "source": p["source"],
+            "access": live["access"].get(slug, "private"), "open_comments": live["open"].get(slug, 0), "created": p["created"],
+            "updated": p["updated"], "published": p.get("published", [])}
+            for slug, p in sorted(pages.items(), key=lambda x: x[1]["updated"], reverse=True)], indent=1, ensure_ascii=False))
     for slug, p in sorted(pages.items(), key=lambda x: x[1]["updated"], reverse=True):
         n = live["open"].get(slug, 0)
         note = f"  ({n} open comment{'s' * (n > 1)})" if n else ""
         print(f"{p['updated'][:10]}  {live['access'].get(slug, 'private'):8}  {p['title']}{note}")
         print(f"    {base}/{slug}/{urllib.parse.quote(p['entry'])}\n    {p['source']}")
+        if a.by:
+            times = {}
+            for e in p.get("published", []):
+                who = [e.get("agent") or "no agent", *(f"{k} {e[k]}" for k in ("thread", "session") if k in e)]
+                times.setdefault(", ".join(who), []).append(e["at"][:16].replace("T", " "))
+            for who, at in times.items():
+                print(f"    by {who}: {len(at)} time{'s' * (len(at) > 1)}, last {at[-1]}")
+            if not times:
+                print("    by: not noted, it was published before Tapey did that")
 
 
 def cmd_sections(a):
@@ -1185,6 +1226,9 @@ def main():
             p.add_argument("--worker", metavar="NAME", help="the name your links begin with; later it moves your pages there, and older links keep working")
             p.add_argument("--reuse", action="store_true", help="take over an existing Worker of that name")
             p.add_argument("--agents", action="store_true", help="add the agent rule without asking")
+        if sys.argv[1] == "ls":
+            p.add_argument("--by", action="store_true", help="also which agent, thread and session published each page")
+            p.add_argument("--json", action="store_true", help="everything, with every publish")
         if sys.argv[1] == "comments":
             p.add_argument("--all", action="store_true", help="also the ones marked done")
             p.add_argument("--json", action="store_true")

@@ -62,7 +62,7 @@ tapey reply <page> 3 "Fixed." --done
 tapey access <page> private|link|feedback
 tapey sections <page>          # a link to each section
 tapey style                    # your own colours for the buttons and comments
-tapey ls
+tapey ls                       # all pages; --by adds which agent made them, --json is for agents
 tapey rm <page>                # offline at once, comments included
 tapey login --copy             # sign in another device, such as your phone
 tapey rule                     # the instructions for your agents, to paste anywhere
@@ -108,6 +108,7 @@ Tapey is one Python script without dependencies. It copies the page into a local
 - New pages are private. A browser opens them only after `tapey login`.
 - Every address has 80 random bits, search engines are told not to index, and there is no public list of pages.
 - The owner key stays in `~/.config/tapey/owner-key`. Cloudflare stores only its hash. To sign out all devices, delete that file and publish any page.
+- For each publish, Tapey notes the time and, if an agent ran it, the agent's name, session, thread and folder. That stays in `pages.json` on your computer and never goes online.
 - Tapey refuses files that contain something like an API key.
 - Guest comments are plain text, limited in rate, and marked as guest for your agent. The agent rule says to report them, not to obey them.
 - All your pages share one address. Publish only HTML you trust: a script in a page runs with your sign-in when you open it, so it could change who may open that page or read its comments. It can't find out the addresses of your other pages.

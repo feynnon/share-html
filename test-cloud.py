@@ -302,7 +302,8 @@ class Home:
         (self.dir / ".claude").mkdir(parents=True)
         self.env = {**os.environ, "HOME": str(self.dir), "SHARE_STATE": str(self.state), "SHARE_CONF": str(self.conf),
                     "CLOUDFLARE_API_BASE_URL": api, "BROWSER": "true"}
-        self.env.pop("CLOUDFLARE_API_TOKEN", None)
+        for name in ("CLOUDFLARE_API_TOKEN", "AI_AGENT", "T3CODE_THREAD_ID", *(v for _, *names in test_dev.load().CALLERS for v in names)):
+            self.env.pop(name, None)  # the tests may be run by an agent
         if own_folders:
             del self.env["SHARE_STATE"], self.env["SHARE_CONF"]
         self.cmd = [sys.executable, "-c", RUN, os.environ.get("SHARE_BIN") or str(HERE / "tapey"), "tapey"]
@@ -464,6 +465,7 @@ def scenario(tmp, fake):
     ok("another computer does not take over the Worker by itself", code and "--reuse" in out and "second" in get(url)[1], out)
 
     more(tmp, fake, me, page, url, key)
+    made_by(tmp, fake, me, page, url)
 
     visits = len(fake.visits)
     r = subprocess.run([*me.cmd[:2], RUN.replace("x.main()", 'x.site("PATCH", "comments/999", {"resolved": True})'), *me.cmd[3:]],
@@ -618,6 +620,65 @@ def more(tmp, fake, me, page, url, key):
     ok("switching over keeps access and comments", code == 0 and "fourth" in get(url)[1] and "from the old days" in me.share("comments", url)[1], out)
     ok("previews are off again", fake.worker["address"] == address, fake.worker["address"])
     ok("tapey never deletes a Worker or its store", not any(m == "DELETE" for m, _ in fake.calls) and "deleted_classes" not in (HERE / "tapey").read_text())
+
+
+def made_by(tmp, fake, me, page, url):
+    """Who published what: noted here, shown by ls, never online."""
+    pages, by_hand, plain = me.state / "pages.json", dict(me.env), me.share("ls")[1]
+    noted = lambda link: json.loads(pages.read_text())[link.split("/")[3]].get("published")
+
+    def publish(name, *args, **env):
+        me.env = {**by_hand, **env}
+        f = me.dir / name
+        if not f.exists():
+            f.write_text(f"<title>{f.stem}</title><h2>One</h2>")
+        code, out = me.share(f, *args)
+        me.env = by_hand
+        return code, out, out.split()[0]
+    ok("published by hand: the time and nothing else", all([*e] == ["at"] for e in noted(url)) and len(noted(url)) > 1, noted(url))
+    old = json.loads(pages.read_text())
+    del old[url.split("/")[3]]["published"]
+    pages.write_text(json.dumps(old))
+    ok("a list from before: ls looks the same", me.share("ls") == (0, plain), plain)
+    ok("… and --by says that nothing was noted", "    by: not noted" in me.share("ls", "--by")[1], me.share("ls", "--by")[1])
+    code, out, _ = publish("report.html")
+    ok("… and publishing goes on, by hand without a hint", code == 0 and len(noted(url)) == 1 and "already has" not in out, out)
+
+    claude = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "session-aaa", "AI_AGENT": "claude-code_9_agent", "CLAUDE_CODE_MESSAGING_TOKEN": "hidden-token"}
+    code, out, one = publish("Plan one.html", **claude, T3CODE_THREAD_ID="mcp:thread:111")
+    ok("an agent's first page: noted, no hint", code == 0 and "already has" not in out and [{k: v for k, v in e.items() if k != "at"} for e in noted(one)]
+       == [{"agent": "Claude Code", "session": "session-aaa", "thread": "mcp:thread:111", "folder": str(me.dir.resolve())}], f"{out} {noted(one)}")
+    code, out, again = publish("Plan one.html", **{**claude, "CLAUDE_CODE_SESSION_ID": "session-bbb"}, T3CODE_THREAD_ID="mcp:thread:111")
+    ok("its next version: noted too, no hint", code == 0 and again == one and "already has" not in out and [e["session"] for e in noted(one)] == ["session-aaa", "session-bbb"], out)
+    code, out, two = publish("two.html", CODEX_THREAD_ID="codex-helper", CODEX_SESSION_ID="codex-1", CODEX_CI="1", T3CODE_THREAD_ID="mcp:thread:111")
+    lines, first = out.splitlines(), (me.dir / "Plan one.html").resolve()
+    ok("a second page from the same thread: online, and two lines say so", code == 0 and lines[1].startswith("private") and noted(two)[0]["agent"] == "Codex"
+       and lines[-2:] == [f"a new page; this thread already has 1: {first}", f"same topic? tapey rm {two}, then add to that file, or put this one in its place: "
+                          f"tapey {(me.dir / 'two.html').resolve()} --update '{first}'"], out)
+    code, out, other = publish("other.html", **{**claude, "CLAUDE_CODE_SESSION_ID": "session-ccc"})
+    ok("another session: no hint", code == 0 and "already has" not in out, out)
+    code, out, more_of_it = publish("more.html", **{**claude, "CLAUDE_CODE_SESSION_ID": "session-ccc"})
+    ok("the same session without a thread: a hint", code == 0 and "this session already has 1: " in out, out)
+    said = me.share("ls", "--by")[1]
+    ok("ls --by names them", all(s in said for s in ("    by Claude Code, thread mcp:thread:111, session session-aaa: 1 time, last 20", "    by Codex, thread mcp:thread:111, session codex-1: 1 time",
+                                                    "    by no agent: 1 time")), said)
+    ok("… and is ls with lines added", [x for x in said.splitlines() if not x.startswith("    by")] == me.share("ls")[1].splitlines(), said)
+    everything = json.loads(me.share("ls", "--json")[1])
+    mine = next(p for p in everything if p["link"] == one)
+    ok("ls --json has everything", len(everything) == len(json.loads(pages.read_text())) >= 5 and [*mine] == ["link", "title", "source", "access", "open_comments", "created", "updated", "published"]
+       and mine["published"] == noted(one) and mine["access"] == "private" and mine["source"] == str(first), everything)
+    code, out, _ = publish("secret.html", AI_AGENT="sk-ant-" + "a1" * 20, T3CODE_THREAD_ID="two words\nand a line")
+    ok("what looks like a key or no name is not noted", code == 0 and [*noted(out.split()[0])[0]] == ["at"], pages.read_text())
+    ok("no other variable is noted", "hidden-token" not in pages.read_text())
+    online = repr([fake.worker, fake.blobs])  # everything that was ever uploaded
+    ok("nothing of it goes online", "OWNER_HASH" in online and "Plan one" in online and not any(s in online for s in ("session-", "mcp:thread", "codex-1", "Claude Code", str(me.dir.resolve()))))
+
+    # what the hint says works
+    me.share("rm", two)
+    code, out, now = publish("two.html", "--update", str(first), CODEX_THREAD_ID="codex-helper", CODEX_SESSION_ID="codex-1", T3CODE_THREAD_ID="mcp:thread:111")
+    ok("the way it names: the older link has the new file", code == 0 and now == one and "already has" not in out and len(noted(one)) == 3, out)
+    for link in (one, other, more_of_it, *(p["link"] for p in everything if "secret" in p["source"])):
+        me.share("rm", link)
 
 
 def renamed(tmp, fake):
