@@ -128,6 +128,25 @@ has "owner writes as the owner whatever the name" '"role":"owner","author":"Alex
 t 429 "reply across pages refused" -X POST -H "$O" -d '{"slug":"feed-d","parent":2,"body":"x","name":"E"}' $B/_api/comments
 for i in $(seq 31); do last=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$O" -d "${N/SLUG/feed-d}" $B/_api/comments); done
 [ "$last" = 429 ] && echo "ok   flood stopped" || { echo "FAIL flood: $last"; fail=1; }
+# ---------- having the comments worked in: only the owner's wish, only with their computer listening ----------
+W='{"slug":"feed-d"}'
+hasnt "guest learns nothing about it" '"work"' "$(curl -s "$B/_api/page?slug=feed-d")"; has "owner, not switched on" '"work":null' "$(api GET 'page?slug=feed-d' -H "$C")"
+t 409 "a wish, not switched on" -X POST -H "$C" -H "$O" -d "$W" $B/_api/work
+t 404 "a wish from a guest who may comment" -X POST -H "$O" -d "$W" $B/_api/work
+t 403 "a wish from a stranger" -X POST -H "$O" -d '{"slug":"priv-a"}' $B/_api/work
+t 403 "a wish from another site, with the owner's cookie" -X POST -H "$C" -H "Origin: https://evil.example" -d "$W" $B/_api/work
+t 404 "a guest can't take one back" -X DELETE -H "$O" -d "$W" $B/_api/work
+UP=(-H "Upgrade: websocket" -H "Connection: Upgrade" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" --http1.1 --max-time 3)
+t 403 "the line, stranger" "${UP[@]}" $B/_api/listen
+t 403 "the line, browser of the owner" "${UP[@]}" -H "$C" -H "$O" $B/_api/listen
+t 403 "speaking for the computer, browser of the owner" -X PATCH -H "$C" -H "$O" -d '{"id":1,"state":"given"}' $B/_api/listen
+t 403 "switching it off, browser of the owner" -X DELETE -H "$C" -H "$O" -d '{}' $B/_api/listen
+t 101 "the line, the owner's computer" "${UP[@]}" -H "$A" $B/_api/listen
+has "… from then on the page has the button" '"listening":"' "$(api GET 'page?slug=priv-a' -H "$C")"
+t 409 "only guests have commented: nothing to send" -X POST -H "$C" -H "$O" -d "$W" $B/_api/work
+t 200 "the owner's own comment can be sent" -X POST -H "$C" -H "$O" -d '{"slug":"priv-a"}' $B/_api/work
+t 409 "not twice" -X POST -H "$C" -H "$O" -d '{"slug":"priv-a"}' $B/_api/work
+t 400 "only states we know" -X PATCH -H "$A" -d '{"id":1,"state":"<b>x</b>"}' $B/_api/listen
 api PUT access -H "$C" -H "$O" -d '{"slug":"link-b","access":"private"}' >/dev/null; t 401 "link page taken back to private" $B/link-b/
 api PUT access -H "$C" -H "$O" -d '{"slug":"link-b","access":"link"}' >/dev/null
 t 403 "login, wrong key" -X POST -d nope $B/_login

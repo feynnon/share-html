@@ -29,13 +29,14 @@ const PAGES = {
 PAGES.huge = `<!doctype html><title>Huge</title><style>${css}</style><main><h1>Huge</h1>${Array.from({ length: 3000 }, (_, i) => para(i + 1)).join("")}</main>`;
 // A page that keeps what you enter in the browser, as many reports do.
 PAGES.notes = `<!doctype html><title>Notes</title><style>${css}</style><main><h1>Notes</h1><input id="n" aria-label="note">${body()}</main><script>n.value=localStorage.getItem("note")||"";n.oninput=()=>localStorage.setItem("note",n.value)</script>`;
+PAGES.work = `<!doctype html><title>Work</title><meta name="viewport" content="width=device-width"><style>${css}</style><main><h1>Work</h1>${para(1)}${para(2)}</main>`;
 PAGES.plain = PAGES.styled = PAGES.odd = PAGES.serif = PAGES.long;
 for (const [name, html] of Object.entries(PAGES)) { mkdirSync(join(T, "state/site", name), { recursive: true }); writeFileSync(join(T, "state/site", name, "index.html"), html); }
 const build = (version) => execFileSync("python3", ["-c", `
 import sys,test_dev;m=test_dev.load()
 m.CONFIG["name"]="Alex";m.CONFIG["lang"]="en";v=sys.argv[1]
 mint,_=m.look(m.STYLES["mint"]);letter,_=m.look(m.STYLES["letter"]);odd={"day":{"bg":"red;} *{display:none","fg":"#123456","evil":"#ffffff"},"shape":"x","corners":"9px","font":"constructor"}
-test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v},"plain":{"updated":v},"styled":{"updated":v,"style":mint},"odd":{"updated":v,"style":odd},"serif":{"updated":v,"style":letter},"huge":{"updated":v},"notes":{"updated":v}})`, version], { env, stdio: "inherit" });
+test_dev.build(m,{"long":{"updated":v},"inner":{"updated":v},"fold":{"updated":v},"plain":{"updated":v},"styled":{"updated":v,"style":mint},"odd":{"updated":v,"style":odd},"serif":{"updated":v,"style":letter},"huge":{"updated":v},"notes":{"updated":v},"work":{"updated":v}})`, version], { env, stdio: "inherit" });
 let version = 1; build("1");
 const key = readFileSync(join(T, "conf/owner-key"), "utf8").trim();
 const said = openSync(join(T, "server.log"), "a");
@@ -72,7 +73,55 @@ const mark = async (page, id, y) => {
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 
 try {
-  await access("long", "feedback"); await access("inner", "feedback"); await access("plain", "feedback"); await access("styled", "feedback"); await access("odd", "feedback"); await access("serif", "feedback"); await access("huge", "feedback");
+  await access("long", "feedback"); await access("inner", "feedback"); await access("plain", "feedback"); await access("styled", "feedback"); await access("odd", "feedback"); await access("serif", "feedback"); await access("huge", "feedback"); await access("work", "feedback");
+
+  // ---------- the button that has the comments worked in. This test is the owner's computer: it holds the line and says how it stands. ----------
+  const api = async (method, what, body) => (await fetch(`${B}/_api/${what}`, { method, headers: { Authorization: `Bearer ${key}` }, body: body && JSON.stringify({ slug: "work", ...body }) })).json();
+  const PICTURES = process.env.SHARE_TEST_PICTURES; // a folder: keeps a picture of each state
+  for (const [engine, type, more] of [["chromium", chromium, {}], ["webkit", webkit, { viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true }], ["chromium de", chromium, { locale: "de", colorScheme: "dark" }]]) {
+    const de = engine.endsWith("de"), T = (en, german) => (de ? german : en), browser = await type.launch(), at = `${engine}: work`;
+    const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 }, ...more }), guest = await (await browser.newContext(more)).newPage();
+    await ctx.addCookies([{ name: "__Host-share", value: key, domain: "localhost", path: "/", secure: true, httpOnly: true, sameSite: "Lax" }]).catch(() => {});
+    if (engine === "webkit") await ctx.route(`${B}/**`, async (r) => { try { await r.fulfill({ response: await r.fetch({ headers: { ...r.request().headers(), cookie: `__Host-share=${key}`, origin: B } }) }); } catch {} }); // WebKit keeps no Secure cookie over http
+    if (de) await ctx.route(`${B}/work/`, async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, body: (await res.text()).replace('data-lang="en"', 'data-lang="de"') }); });
+    const page = await ctx.newPage(), foot = page.locator(".foot"), said = async (text, name) => {
+      await look(); // coming back to the tab asks at once; otherwise the page does so every few seconds
+      const there = await foot.getByText(text, { exact: false }).first().waitFor({ timeout: 15000 }).then(() => true, () => false);
+      check(`${at}: ${name}`, there, await foot.innerText({ timeout: 500 }).catch(() => "no foot"));
+      if (PICTURES) await page.screenshot({ path: join(PICTURES, `${engine.replace(" ", "-")}-${name.replace(/\W+/g, "-")}.png`) });
+    };
+    const say = async (body, name) => { await api("POST", "comments", { path: "", body, name: name || "x", ...(name && { parent: (await all()).at(-1).id }) }); };
+    const all = async () => (await (await fetch(`${B}/_api/page?slug=work&path=`, { headers: { Authorization: `Bearer ${key}` } })).json()).comments.filter((c) => !c.parent);
+    const owner = (method, what, body) => page.evaluate(([method, what, body]) => fetch(`/_api/${what}`, { method, body: JSON.stringify({ slug: "work", path: "", ...body }) }).then((r) => r.status), [method, what, body]);
+    const list = () => page.getByRole("button", { name: T("Comments, ", "Kommentare, ") }).click(), work = page.getByRole("button", { name: T(/^Send \d comments? to your agent/, /^\d Kommentare? einarbeiten lassen/) });
+    const look = () => page.evaluate(() => dispatchEvent(new Event("focus")));
+    await api("DELETE", "listen", {}); for (const c of await all()) await api("DELETE", `comments/${c.id}`, {});
+    await page.goto(`${B}/work/`); await page.locator(".bar").waitFor();
+    for (const body of ["one", "two", "three"]) await owner("POST", "comments", { body });
+    await look(); await list(); await said(T("Copy the task", "Auftrag für den Agent kopieren"), "not switched on, so the task is copied as before"); check(`${at}: no button for it either`, (await work.count()) === 0);
+    let wishes = []; const line = new WebSocket(`${B.replace("http", "ws")}/_api/listen`, { headers: { Authorization: `Bearer ${key}` } });
+    line.onmessage = (e) => { wishes = JSON.parse(e.data); }; await new Promise((ok) => { line.onopen = ok; });
+    await said(T("Goes to the thread that made this page", "Geht an den Thread, der diese Seite gemacht hat"), "the button says where it goes");
+    await guest.goto(`${B}/work/`); await guest.locator(".bar button").first().click(); await guest.locator(".panel").waitFor(); check(`${at}: guests don't have it`, (await guest.locator(".foot").count()) === 0);
+    const pressed = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/_api/work")).catch(() => null); await work.click();
+    check(`${at}: the wish says which page, and nothing else`, (await pressed)?.postData() === '{"slug":"work"}', (await pressed)?.postData()); await said(T("Sent", "Geschickt"), "sent");
+    const tell = (state) => api("PATCH", "listen", { id: wishes[0].id, state }), ids = (await all()).map((c) => c.id), close = (i) => api("PATCH", `comments/${ids[i]}`, { resolved: true });
+    await tell("waits"); await said(T("waiting for your answer", "wartet im Chat auf deine Antwort"), "the thread waits for an answer");
+    await tell("off"); await said(T("app isn't running", "App des Agents läuft gerade nicht"), "the app isn't running");
+    await tell("given"); await said(T("0 of 3 done", "0 von 3 erledigt"), "working"); check(`${at}: it can't be taken back any more`, (await foot.getByRole("button").count()) === 0);
+    await close(0); await said(T("1 of 3 done", "1 von 3 erledigt"), "working, the first is done");
+    await close(1); await say("Which one?", "Claude"); await said(T("There is a question for you", "Es gibt eine Rückfrage an dich"), "a question for the owner");
+    await owner("POST", "comments", { body: "The second", parent: ids[2] }); await said(T("Send 1 comment to your agent", "1 Kommentar einarbeiten lassen"), "answered, so it can go again");
+    line.close(); await page.waitForTimeout(500); await said(T("can't be reached", "nicht erreichbar"), "the computer is away, before pressing");
+    await work.click(); await said(T("Noted", "Vorgemerkt"), "noted"); await page.getByRole("button", { name: T("Take back", "Zurückziehen") }).click(); await work.waitFor(); check(`${at}: taken back`, true);
+    const again = new WebSocket(`${B.replace("http", "ws")}/_api/listen`, { headers: { Authorization: `Bearer ${key}` } }); again.onmessage = line.onmessage; await new Promise((ok) => { again.onopen = ok; });
+    await work.click(); for (let i = 0; i < 40 && !wishes.length; i++) await page.waitForTimeout(100); await tell("nobody"); await said(T("No thread for this page", "Kein Thread für diese Seite"), "no thread known");
+    check(`${at}: … then the task can be copied`, await page.getByRole("button", { name: T("Copy the task", "Auftrag für den Agent") }).isVisible());
+    await close(2); await look(); await page.waitForTimeout(400); check(`${at}: nothing open, nothing to press`, (await foot.locator("button").count()) === 0);
+    again.close(); await browser.close();
+  }
+  await api("DELETE", "listen", {});
+
   for (const [engine, type] of [["chromium", chromium], ["webkit", webkit]]) {
     const browser = await type.launch();
     for (const [w, ht] of [[1600, 1000], [1200, 800], [900, 700], [760, 900], [390, 780]]) for (const slug of ["long", "inner"]) {

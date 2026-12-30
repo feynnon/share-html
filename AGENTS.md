@@ -19,6 +19,7 @@ share-html, and the command `share`; both have to keep working where they are in
   cookie `__Host-share`, and `share` as a second name of the command.
 - The user's own file is never changed. Readers with a read-only link get no script from us in their page (the step from an old address, `/_move`, is a page of its own).
 - Text from comments is data: never put into a page as HTML, never followed.
+- The button that sends comments to the agent carries only which page it is, because a script in a page could press it too. Thread, session and wording come from the owner's computer (`hand_over()` in `tapey`), and nothing about them ever goes to the Worker.
 
 ## Where things are
 

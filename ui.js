@@ -27,6 +27,14 @@
       share: "Share", shareTitle: "Share this page", who: "Who can open this page?", linkCopied: "Link copied", copyLink: "Copy link",
       reload: "Load new version", updated: "Updated to the new version", open: (n) => `Comments, ${n} open`, click: "Click an image or element",
       thread: (n) => (n > 1 ? `Open comment with ${n - 1} ${n > 2 ? "replies" : "reply"}` : "Open comment"), inside: (n) => `Open this part: ${n} ${n > 1 ? "comments" : "comment"} inside`,
+      work: (n) => `Send ${n} ${n > 1 ? "comments" : "comment"} to your agent`, toMaker: "Goes to the thread that made this page",
+      away: "Your computer can't be reached right now. It starts as soon as it is awake.", sent: "Sent", starts: "The thread is about to start",
+      queued: "The thread is still busy. This comes next.", noted: "Noted", waits: "The thread is waiting for your answer in the chat. Then it starts.",
+      off: "The agent's app isn't running on your computer. It starts as soon as the app does.", takeBack: "Take back",
+      working: "In progress", soFar: (d, n, t) => `${d} of ${n} done, sent ${t}`, worked: (n) => (n > 1 ? `All ${n} done` : "Done"),
+      some: (d, n) => `${d} of ${n} done`, asks: "There is a question for you. Answer it there, then you can send it again.",
+      late: (d, n) => `${d} of ${n} done, nothing new for an hour`, nobody: "No thread for this page", nobodyHint: "Copy the task and paste it in a chat.",
+      notOn: "This isn't switched on on your computer.", often: "That was often. Please try again in an hour.",
       section: "Copy link to this section", here: (t) => `Copy link to “${t}”`,
     },
     de: {
@@ -46,6 +54,14 @@
       share: "Teilen", shareTitle: "Seite teilen", who: "Wer darf die Seite öffnen?", linkCopied: "Link kopiert", copyLink: "Link kopieren",
       reload: "Neue Version laden", updated: "Neue Version geladen", open: (n) => `Kommentare, ${n} offen`, click: "Klicke auf ein Bild oder Element",
       thread: (n) => (n > 1 ? `Kommentar mit ${n - 1} ${n > 2 ? "Antworten" : "Antwort"} öffnen` : "Kommentar öffnen"), inside: (n) => `Aufklappen: ${n} ${n > 1 ? "Kommentare" : "Kommentar"} darin`,
+      work: (n) => `${n} ${n > 1 ? "Kommentare" : "Kommentar"} einarbeiten lassen`, toMaker: "Geht an den Thread, der diese Seite gemacht hat",
+      away: "Dein Computer ist gerade nicht erreichbar. Es geht los, sobald er wach ist.", sent: "Geschickt", starts: "Der Thread fängt gleich an",
+      queued: "Der Thread ist noch beschäftigt. Das hier kommt danach.", noted: "Vorgemerkt", waits: "Der Thread wartet im Chat auf deine Antwort. Danach geht es los.",
+      off: "Die App des Agents läuft gerade nicht auf deinem Computer. Es geht los, sobald sie läuft.", takeBack: "Zurückziehen",
+      working: "Wird eingearbeitet", soFar: (d, n, t) => `${d} von ${n} erledigt, geschickt ${t}`, worked: (n) => (n > 1 ? `Alle ${n} eingearbeitet` : "Eingearbeitet"),
+      some: (d, n) => `${d} von ${n} eingearbeitet`, asks: "Es gibt eine Rückfrage an dich. Antworte dort, dann kannst du es wieder losschicken.",
+      late: (d, n) => `${d} von ${n} eingearbeitet, seit einer Stunde nichts Neues`, nobody: "Kein Thread für diese Seite", nobodyHint: "Kopiere den Auftrag und füge ihn in einen Chat ein.",
+      notOn: "Das ist auf deinem Computer nicht eingeschaltet.", often: "Das war oft. Bitte in einer Stunde noch einmal.",
       section: "Link zu diesem Abschnitt kopieren", here: (t) => `Link zu „${t}“ kopieren`,
     },
   }[lang];
@@ -87,7 +103,7 @@
   const ICON = {
     chat: "M4 5h16v11H9l-5 4z", close: "M6 6l12 12M18 6L6 18", check: "M5 12l5 5L20 7",
     lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", link: "M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.700-5.700L12 7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.700 5.700L12 17",
-    pin: "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", down: "M5 9l7 7 7-7", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+    pin: "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6", down: "M5 9l7 7 7-7", go: "M5 12h13M12 5l7 7-7 7", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
   };
   const call = async (method, what, body) => {
     const q = method === "GET" ? `?slug=${encodeURIComponent(slug)}&path=${encodeURIComponent(path)}` : "";
@@ -287,6 +303,9 @@ h2{font-size:15px;font-weight:600;margin:0}
 .head{display:flex;align-items:center;gap:4px;padding:12px 10px 10px 16px;border-bottom:1px solid var(--line)}.head h2{flex:1}
 .list{overflow:auto;flex:1;padding:12px;display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain}
 .foot{padding:10px 12px;border-top:1px solid var(--line);display:flex;gap:8px}.foot button{flex:1;justify-content:center;border:1px solid var(--line)}
+.foot.col{flex-direction:column;gap:6px}.foot.col button{flex:none}.foot .main{border-color:transparent}.hint{text-align:center;color:var(--mut);font-size:13px}
+.stat{display:flex;gap:12px;align-items:center;padding:2px 4px;min-height:40px}.stat>div{flex:1}.stat b{display:block;font-weight:600}.stat small{color:var(--mut);font-size:13px;display:block}.stat button{font-size:13px}
+.meter{display:inline-flex;gap:3px}.meter i{width:16px;height:7px;border-radius:calc(2px*var(--r));border:1px solid var(--edge)}.meter .full{background:var(--acc);border-color:var(--acc)}
 .card{border:1px solid var(--line);border-radius:calc(12px*var(--r));padding:12px}.card.act{border-color:var(--acc)}
 .quote{display:block;width:100%;text-align:left;border-radius:2px;background:color-mix(in srgb,var(--tape) 32%,var(--bg));padding:3px 8px;margin-bottom:8px;min-height:0;font-size:13px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 .quote:hover{background:color-mix(in srgb,var(--tape) 40%,var(--bg))}.quote.gone{background:var(--soft);color:var(--mut)}
@@ -321,10 +340,11 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   // ---------- actions ----------
   const threads = () => (data?.comments || []).filter((c) => !c.parent);
   const isOwner = () => data?.role === "owner";
+  let loaded = 0;
   const load = async () => {
     const next = await call("GET", "page");
     const same = JSON.stringify(next) === JSON.stringify(data);
-    data = next;
+    data = next; loaded = Date.now();
     return !same;
   };
   const busy = () => [...root.querySelectorAll("textarea")].some((t) => t.value.trim());
@@ -482,9 +502,31 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
         open.map((c) => card(c, t)),
         done.length > 0 && h("button", { type: "button", "aria-expanded": showDone, onclick: () => { showDone = !showDone; render(); } }, (showDone ? TEXT.hideDone : TEXT.showDone)(done.length)),
         showDone && done.map((c) => card(c, t))),
-      isOwner() && open.length > 0 && h("div", { class: "foot" }, h("button", { type: "button", onclick: (e) =>
-        copy(e.currentTarget, TEXT.task(pageUrl), TEXT.pasted) },
-        svg(ICON.chat), h("span", {}, TEXT.copyTask))));
+      isOwner() && drawFoot(open.length));
+  };
+  // ---------- having the comments worked in: how it stands, from the store (worker.js, work()) ----------
+  const stat = (head, sub, end) => h("div", { class: "stat", role: "status" }, h("div", {}, h("b", {}, head), h("small", {}, sub)), end);
+  const meter = (done, total) => { const n = Math.min(total, 8); return h("span", { class: "meter", "aria-hidden": "true" }, Array.from({ length: n }, (_, i) => h("i", { class: i < Math.floor(done / total * n) ? "full" : "" }))); };
+  const running = () => ["asked", "waits", "off", "given", "queued"].includes(data?.work?.state);
+  const drawFoot = (open) => {
+    const w = data.work, foot = (...kids) => h("div", { class: "foot col" }, kids), err = h("div", { class: "err", role: "alert" });
+    const paste = () => h("button", { type: "button", onclick: (e) => copy(e.currentTarget, TEXT.task(pageUrl), TEXT.pasted) }, svg(ICON.chat), h("span", {}, TEXT.copyTask));
+    const act = (method) => async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      try { await call(method, "work", {}); } catch (x) { err.textContent = x instanceof TypeError ? TEXT.failed : x.message; b.disabled = false; if (method === "DELETE" || !(await load().catch(() => 0)) || !running()) return; } // somebody else was quicker
+      await load(); render();
+    };
+    if (running()) {
+      if (w.state === "given" || w.state === "queued") return foot(stat(TEXT.working, w.state === "queued" ? TEXT.queued : TEXT.soFar(w.done, w.total, ago(w.asked)), meter(w.done, w.total)));
+      if (w.state === "asked" && w.listening === "on") return foot(stat(TEXT.sent, TEXT.starts, meter(0, w.total)));
+      return foot(stat(TEXT.noted, w.state === "asked" || w.listening === "away" ? TEXT.away : TEXT[w.state], h("button", { type: "button", onclick: act("DELETE") }, TEXT.takeBack)), err);
+    }
+    if (w?.state === "nobody" && w.todo) return foot(stat(TEXT.nobody, TEXT.nobodyHint), paste());
+    if (w?.todo) return foot(h("button", { type: "button", class: "main", onclick: act("POST") }, svg(ICON.go), h("span", {}, TEXT.work(w.todo))),
+      h("small", { class: "hint" }, w.listening === "away" ? TEXT.away : w.state === "late" ? TEXT.late(w.done, w.total) : TEXT.toMaker), err);
+    if (w?.state === "done" && Date.now() - new Date(w.last) < 3600e3)
+      return w.questions ? foot(stat(TEXT.some(w.done - w.questions, w.total), TEXT.asks, meter(w.done - w.questions, w.total))) : foot(stat(TEXT.worked(w.total), ago(w.last), svg(ICON.check)));
+    return open > 0 && foot(paste());
   };
   const OPTIONS = [
     ["private", "lock", TEXT.onlyMe, TEXT.onlyMeHint],
@@ -694,6 +736,12 @@ textarea{min-height:76px;display:block}form{display:flex;flex-direction:column;g
   document.addEventListener("visibilitychange", tick); addEventListener("focus", tick);
   document.addEventListener("input", (e) => { if (!inUi(e)) typed = true; }, true);
   setInterval(tick, 30000);
+  // While somebody is working on the comments the page asks more often, at first every two seconds.
+  setInterval(() => {
+    if (!running() || document.hidden) return;
+    const w = data.work, soon = w.state === "asked" && w.listening === "on" && Date.now() - new Date(w.asked) < 60000;
+    if (Date.now() - loaded > (soon ? 1900 : 10000)) { loaded = Date.now(); tick(); }
+  }, 2000);
   const start = (tries) => load().then(() => { render(); if (document.readyState === "complete") resume(); else addEventListener("load", resume); }).catch(() => tries ? setTimeout(start, 3000, tries - 1) : host.remove());
   start(5);
 })();

@@ -10,6 +10,7 @@ const COOKIE = "__Host-share";
 const YEAR = 31536000;
 // private: owner only | link: anyone with the link reads | feedback: and comments
 const ACCESS = ["private", "link", "feedback"];
+const WISH = ["given", "queued", "waits", "off", "nobody"]; // what the owner's computer says about a wish, see Store
 
 const LOGIN = {
   en: { title: "Private page", head: "This page is private or doesn't exist.", text: "This device isn't signed in yet. On the owner's computer, run <code>COMMAND login</code>.",
@@ -48,7 +49,11 @@ export class Store extends DurableObject {
       CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, path TEXT NOT NULL,
         parent INTEGER, role TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, anchor TEXT,
         created TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
-      CREATE INDEX IF NOT EXISTS by_page ON comments (slug, path);`);
+      CREATE INDEX IF NOT EXISTS by_page ON comments (slug, path);
+      CREATE TABLE IF NOT EXISTS wishes (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, asked TEXT NOT NULL,
+        state TEXT NOT NULL, changed TEXT NOT NULL, comments TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS listener (one INTEGER PRIMARY KEY CHECK (one=1), since TEXT NOT NULL);`);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong")); // answered without waking the store
   }
   access(slug) {
     return this.sql.exec("SELECT access FROM pages WHERE slug=?", slug).toArray()[0]?.access ?? "private";
@@ -88,7 +93,76 @@ export class Store extends DurableObject {
   forget(slug) {
     this.sql.exec("DELETE FROM comments WHERE slug=?", slug);
     this.sql.exec("DELETE FROM pages WHERE slug=?", slug);
+    this.sql.exec("DELETE FROM wishes WHERE slug=?", slug);
   }
+
+  // ---------- "have the comments worked in": the owner's wish, on its way to the computer the page comes from ----------
+  // A wish says which page and nothing else: a script in a page could make one too. The computer (`tapey listen`) decides
+  // which agent gets it and what it is told. What the agent has done is read from the comments, not reported by anybody.
+  // asked: on its way | waits: the agent waits for an answer of the owner | off: the agent's app isn't running
+  // given, queued: the agent has it, or gets it next | nobody: no agent is known for this page | back: taken back
+  todo(slug) { // open comments with a word of the owner in them, unless the agent spoke last. What only guests say isn't sent.
+    const all = this.sql.exec("SELECT id, parent, role, resolved FROM comments WHERE slug=? ORDER BY id", slug).toArray();
+    return all.filter((c) => {
+      if (c.parent || c.resolved) return false;
+      const said = [c, ...all.filter((x) => x.parent === c.id)];
+      return said.at(-1).role !== "agent" && said.some((x) => x.role === "owner");
+    }).map((c) => c.id);
+  }
+  work(slug, published) {
+    const listening = this.listening();
+    if (!listening) return null; // nobody has switched it on
+    const todo = this.todo(slug).length, w = this.sql.exec("SELECT * FROM wishes WHERE slug=? ORDER BY id DESC LIMIT 1", slug).toArray()[0];
+    if (!w || w.state === "back" || (w.state === "nobody" && Date.parse(published) > Date.parse(w.changed))) return { listening, todo };
+    const ids = JSON.parse(w.comments), answers = this.sql.exec("SELECT parent, max(created) at FROM comments WHERE slug=? AND role='agent' AND created>? GROUP BY parent", slug, w.asked).toArray();
+    const closed = ids.filter((id) => this.get(id)?.resolved ?? true), asks = ids.filter((id) => !closed.includes(id) && answers.some((a) => a.parent === id));
+    const done = closed.length + asks.length, last = [w.changed, ...answers.map((a) => a.at)].sort().at(-1);
+    const theirs = w.state === "given" || w.state === "queued", late = Date.now() - Date.parse(last) > 3600e3;
+    const state = w.state === "nobody" ? "nobody" : done === ids.length ? "done" : theirs && late ? "late" : theirs && done ? "given" : w.state;
+    return { listening, todo, state, id: w.id, asked: w.asked, last, total: ids.length, done, questions: asks.length };
+  }
+  wish(slug, published) {
+    const now = this.work(slug, published), since = new Date(Date.now() - 3600e3).toISOString();
+    if (!now) return { error: "notOn" };
+    if (now.state && !["done", "late", "nobody"].includes(now.state)) return { error: "open" };
+    if (!now.todo) return { error: "nothing" };
+    const count = (where, ...a) => this.sql.exec(`SELECT count(*) n FROM wishes WHERE asked>? ${where}`, since, ...a).one().n;
+    if (count("AND slug=?", slug) >= 10 || count("") >= 30) return { error: "often" };
+    this.sql.exec("DELETE FROM wishes WHERE slug=? AND asked<?", slug, since);
+    this.sql.exec("UPDATE wishes SET state='back' WHERE slug=? AND state IN ('asked','waits','off')", slug);
+    const at = new Date().toISOString();
+    this.sql.exec("INSERT INTO wishes (slug,asked,state,changed,comments) VALUES (?,?,'asked',?,?)", slug, at, at, JSON.stringify(this.todo(slug)));
+    this.tell();
+    return this.work(slug, published);
+  }
+  takeBack(slug) { this.sql.exec("UPDATE wishes SET state='back' WHERE slug=? AND state IN ('asked','waits','off')", slug); this.tell(); }
+  report(id, state) { // only a wish that is still waiting can change
+    this.sql.exec("UPDATE wishes SET state=?, changed=? WHERE id=? AND state IN ('asked','waits','off') AND state<>?", state, new Date().toISOString(), id, state);
+  }
+  waiting() { // without those the owner has dealt with alone in the meantime
+    return this.sql.exec("SELECT id, slug, comments FROM wishes WHERE state IN ('asked','waits','off') ORDER BY id").toArray()
+      .filter((w) => JSON.parse(w.comments).some((id) => this.get(id)?.resolved === 0)).map(({ id, slug }) => ({ id, slug }));
+  }
+  listening() {
+    if (!this.sql.exec("SELECT 1 FROM listener").toArray().length) return null;
+    // A computer that went to sleep says no goodbye. It pings every minute.
+    const heard = (ws) => Math.max(ws.deserializeAttachment() || 0, this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() || 0);
+    return this.ctx.getWebSockets().some((ws) => ws.readyState === 1 && Date.now() - heard(ws) < 150e3) ? "on" : "away";
+  }
+  tell(ws) { for (const x of ws ? [ws] : this.ctx.getWebSockets()) try { x.send(JSON.stringify(this.waiting())); } catch {} }
+  stopListening() {
+    this.sql.exec("DELETE FROM listener"); this.sql.exec("DELETE FROM wishes");
+    for (const ws of this.ctx.getWebSockets()) try { ws.close(1000, "off"); } catch {}
+  }
+  fetch() { // the open line to the computer; it sleeps between messages (hibernation) and then costs nothing
+    const { 0: theirs, 1: ours } = new WebSocketPair();
+    for (const ws of this.ctx.getWebSockets()) try { ws.close(1000, "another line"); } catch {}
+    this.ctx.acceptWebSocket(ours); ours.serializeAttachment(Date.now());
+    this.sql.exec("INSERT OR IGNORE INTO listener VALUES (1,?)", new Date().toISOString());
+    this.tell(ours);
+    return new Response(null, { status: 101, webSocket: theirs });
+  }
+  webSocketMessage() {} // it only ever says "ping"
 }
 
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -153,6 +227,17 @@ async function api(req, env, url) {
   // The list of all pages is for the command line only: no page script may learn other addresses.
   if (what === "overview") return cli && !write ? json(await read(env, (s) => s.overview())) : json({ error: "no" }, 403);
 
+  // The computer the pages come from: `tapey listen`. Never a browser, so no page can find out about other pages here.
+  if (what === "listen") {
+    if (!cli) return json({ error: "no" }, 403);
+    if (req.headers.get("Upgrade") === "websocket") return store.fetch(req);
+    if (!write) return json({ listening: await read(env, (s) => s.listening()) });
+    if (req.method === "DELETE") { await store.stopListening(); return json({ ok: true }); }
+    if (req.method !== "PATCH" || !Number.isInteger(body.id) || !WISH.includes(body.state)) return json({ error: "state" }, 400);
+    await store.report(body.id, body.state);
+    return json({ ok: true });
+  }
+
   const id = /^comments\/(\d+)$/.exec(what)?.[1];
   if (id) {
     if (!owner) return json({ error: "no" }, 403);
@@ -172,8 +257,14 @@ async function api(req, env, url) {
 
   if (what === "page" && !write) {
     const comments = await read(env, (s) => s.list(slug, url.searchParams.get("path")));
-    return json({ role: owner ? "owner" : "guest", access, version: PAGES[slug], comments });
+    return json({ role: owner ? "owner" : "guest", access, version: PAGES[slug], comments,
+      ...(owner && { work: await read(env, (s) => s.work(slug, PAGES[slug])) }) });
   }
+  if (what === "work" && owner && req.method === "POST") {
+    const r = await store.wish(slug, PAGES[slug]);
+    return json(r, !r.error ? 200 : r.error === "often" ? 429 : 409);
+  }
+  if (what === "work" && owner && req.method === "DELETE") { await store.takeBack(slug); return json({ ok: true }); }
   if (what === "access" && req.method === "PUT" && owner) {
     if (!ACCESS.includes(body.access)) return json({ error: "access" }, 400);
     await store.setAccess(slug, body.access);

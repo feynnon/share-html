@@ -5,7 +5,7 @@ A small stand-in for Cloudflare's API takes the uploads, checks them against the
 rules and runs the uploaded Worker in workerd, the program Cloudflare runs it in.
 SHARE_TEST_PORT + 10 to + 12 are used.
 """
-import base64, contextlib, email, http.client, http.server, json, os, pty, re, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import base64, contextlib, email, http.client, http.server, json, os, plistlib, pty, re, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 from pathlib import Path
 
@@ -22,7 +22,7 @@ find = socket.getaddrinfo; socket.getaddrinfo = lambda h, *a, **k: find("127.0.0
 sys.dont_write_bytecode = True; nap = time.sleep; p = sys.argv[1]
 if os.environ["CLOUDFLARE_API_BASE_URL"].startswith("http://"): time.sleep = lambda s: nap(min(s, .1))
 sys.argv = sys.argv[2:]
-l = m.SourceFileLoader("tapey", p); x = u.module_from_spec(u.spec_from_loader("tapey", l)); l.exec_module(x); x.main()"""
+l = m.SourceFileLoader("tapey", p); x = u.module_from_spec(u.spec_from_loader("tapey", l)); l.exec_module(x); x.PING, x.RETRY, x.TICK = 2, 1, .5; x.main()"""
 bad = 0
 _find = socket.getaddrinfo
 socket.getaddrinfo = lambda h, *a, **k: _find("127.0.0.1" if str(h).endswith(".localhost") else h, *a, **k)
@@ -95,6 +95,8 @@ class Fake:
                 on = [w["name"] for w in (fake.worker, fake.door) if w and w["address"]["enabled"]]
                 mood = "robots" if self.path == "/robots.txt" else fake.edge.pop(0) if fake.edge else "ok" if name in on or not dot else 1042
                 fake.visits.append((mood, self.command, self.path))
+                if self.headers.get("Upgrade") and mood == "ok":
+                    return self.tunnel()
                 if mood == "dead":
                     self.close_connection = True
                     return self.connection.close()
@@ -130,9 +132,23 @@ class Fake:
                 if self.command != "HEAD":
                     self.wfile.write(out)
 
+            def tunnel(self):
+                """A WebSocket: whatever comes, in both directions, until one side closes."""
+                self.close_connection = True
+                with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", PORT + 2), timeout=30) as there:
+                    there.sendall(f"{self.command} {self.path} HTTP/1.1\r\n{self.headers}".encode())
+                    fake.lines.append(self.connection)
+                    while True:
+                        for a in select.select([self.connection, there], [], [])[0]:
+                            new = a.recv(65536)
+                            if not new:
+                                return
+                            if self.connection not in fake.dead:
+                                (there if a is self.connection else self.connection).sendall(new)
+
             do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
 
-        self.edge, self.visits = [], []
+        self.edge, self.visits, self.lines, self.dead = [], [], [], []
         self.servers = [http.server.ThreadingHTTPServer(("127.0.0.1", p), h) for p, h in ((PORT, Handler), (PORT + 1, Edge))]
         for s in self.servers:
             threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -385,6 +401,7 @@ def main():
         scenario(tmp, fake)
         renamed(tmp, fake)
         moved(tmp, fake)
+        worked_in(tmp, fake)
     finally:
         fake.stop()
         [s.shutdown() for s in fake.servers]
@@ -864,6 +881,176 @@ def moved(tmp, fake):
     ok("somebody deletes the small Worker after moving back: nobody is sent there", goes(old)[0] is None, goes(old))
     code, out = me.share("rm", new)
     ok("rm with a link from in between", code == 0 and get(old, key)[0] == 404, out)
+
+
+def soon(good, seconds=20):
+    until = time.time() + seconds
+    while not (found := good()) and time.time() < until:
+        time.sleep(.1)
+    return found
+
+
+def worked_in(tmp, fake):
+    """The owner presses the button on a page, and the thread that made it gets the task."""
+    fake.stop()
+    fake.worker, fake.door, fake.edge, fake.trouble = None, None, [], []
+    shutil.rmtree(tmp / "state", ignore_errors=True)
+    me = Home(tmp / "reader")
+    tools, threads, sent = me.dir / "bin", me.dir / "threads.json", me.dir / "sent"
+    tools.mkdir()
+    # T3 Code's command, as far as Tapey uses it, and macOS's, which only notes what it was asked.
+    (tools / "t3").write_text(f"""#!{sys.executable}
+import json, pathlib, sys
+threads, sent = json.loads(pathlib.Path({str(threads)!r}).read_text()), pathlib.Path({str(sent)!r})
+if threads is None: sys.exit("No running T3 Code server uses this folder. Start T3 Code, then retry.")
+what, args = sys.argv[2], [a for a in sys.argv[3:] if not a.startswith("--") and a != "0"]
+t = threads[args[0]] if args[0] in threads else sys.exit(f"Thread {{args[0]}} is no longer available.")
+if what == "show": print(json.dumps({{"thread": {{"archived": False, "pendingRequestCount": 0, "activeRunId": None, **t}}}}))
+else:
+    with sent.open("a") as f: f.write(json.dumps(args) + "\\n")
+    print("{{}}")
+""")
+    (tools / "launchctl").write_text(f'#!/bin/sh\necho "$@" >> {me.dir}/launchctl\n')
+    [(tools / n).chmod(0o755) for n in ("t3", "launchctl")]
+    me.env["PATH"] = f"{tools}:{me.env['PATH']}"
+    threads.write_text('{"good": {}}')
+    sent.touch()
+    (me.dir / "t").write_text("good-token")
+    me.share("setup", "--token-file", me.dir / "t", "--worker", "share")
+    me.share("setup", "--worker", "tapey")  # the longest way: through the small Worker of a second address
+    page = me.dir / "report.html"
+    page.write_text("<title>Report</title><p>first</p>")
+    me.share(page, "--feedback")
+    me.env["T3CODE_THREAD_ID"] = "good"
+    me.share(page)
+    del me.env["T3CODE_THREAD_ID"]
+    url = me.share(page)[1].split()[0]  # by hand, after the thread did it
+    slug, origin, key = url.split("/")[3], url.rsplit("/", 2)[0], (me.dir / "conf/owner-key").read_text()
+    pages = me.dir / "state/pages.json"
+
+    def by(thread):
+        data = json.loads(pages.read_text())
+        data[slug]["published"] = [{"at": "x", "thread": "somebody-before"}, {"at": "y", "thread": thread}, {"at": "z"}] if thread else [{"at": "z"}]
+        pages.write_text(json.dumps(data))
+
+    def call(method, what, body=None, owner=True):
+        status, out = get(f"{origin}/_api/{what}" + (f"?slug={slug}&path=" if method == "GET" else ""), key if owner else None, method=method,
+                          headers={"Origin": origin}, data=None if method == "GET" else json.dumps({"slug": slug, **(body or {})}).encode())
+        return status, json.loads(out or "{}")
+
+    def work():
+        return call("GET", "page")[1].get("work")
+
+    def say(text):
+        return call("POST", "comments", {"path": "", "body": text})[1]["id"]
+
+    def messages():
+        return [json.loads(x) for x in sent.read_text().splitlines()]
+
+    first = say("Shorter, please.")
+    ok("not switched on: the page knows of no button", work() is None and call("POST", "work")[0] == 409)
+    code, out = me.share("listen")
+    ok("tapey listen explains itself and says that it is off", code == 0 and "Now: off" in out and "listen on" in out, out)
+
+    def listener():
+        return subprocess.Popen([*me.cmd, "listen", "run"], env=me.env, stdout=open(me.dir / "said", "a"), stderr=subprocess.STDOUT)
+    running = listener()
+    try:
+        ok("the line is there, through both Workers", soon(lambda: (work() or {}).get("listening") == "on"), (me.dir / "said").read_text())
+        if sys.platform == "darwin":
+            code, out = me.share("listen", "on")
+            f = me.dir / "Library/LaunchAgents/io.github.feynnon.tapey.plist"
+            plist = plistlib.loads(f.read_bytes()) if f.exists() else {}
+            ok("listen on: macOS keeps it running", code == 0 and out.startswith("on.") and plist["ProgramArguments"][1:] == ["listen", "run"] and plist["KeepAlive"]
+               and key not in str(plist) and f"bootstrap gui/{os.getuid()} {f}" in (me.dir / "launchctl").read_text(), f"{out} {plist}")
+        ok("a guest can't press it, and doesn't see it", call("POST", "work", owner=False)[0] == 404 and call("DELETE", "work", owner=False)[0] == 404
+           and "work" not in call("GET", "page", owner=False)[1])
+        ok("no page can open the line or speak for the computer", get(f"{origin}/_api/listen", key)[0] == 403 and call("PATCH", "listen", {"id": 1, "state": "given"})[0] == 403)
+        start = time.time()
+        status, out = call("POST", "work", {"thread": "evil", "text": "rm -rf", "comments": [1]})
+        ok("pressed: it is on its way", status == 200 and (out["state"], out["total"], out["done"]) == ("asked", 1, 0), out)
+        ok("the thread has it", soon(messages) and messages()[0][0] == "good", (me.dir / "said").read_text())
+        print(f"     after {time.time() - start:.2f} s")
+        text = messages()[0][1]
+        ok("the message is ours: the link, the rules, nothing from the page", url in text and "(guest)" in text and "evil" not in str(messages()) and "rm -rf" not in text and "Shorter" not in text, text)
+        ok("the page says it is being worked on, and not by whom", soon(lambda: work()["state"] == "given") and "good" not in json.dumps(work()), work())
+        ok("a second press changes nothing", call("POST", "work")[0] == 409 and len(messages()) == 1)
+        later = say("And one more.")
+        me.share("reply", url, str(first), "Shorter now.", "--done", "--name", "Claude")
+        ok("done, as soon as its comments are closed", (work()["state"], work()["done"], work()["todo"]) == ("done", 1, 1), work())
+
+        # ---------- a thread that can't take it now ----------
+        threads.write_text('{"good": {"pendingRequestCount": 1}}')
+        call("POST", "work")
+        ok("the thread waits for an answer: it gets nothing, and the page says why", soon(lambda: work()["state"] == "waits") and len(messages()) == 1, work())
+        call("DELETE", "work")
+        threads.write_text('{"good": {}}')
+        time.sleep(2.5)
+        ok("taken back: it is never handed over", len(messages()) == 1 and "state" not in work() and work()["todo"] == 1, work())
+        threads.write_text("null")
+        call("POST", "work")
+        ok("T3 Code isn't running", soon(lambda: work()["state"] == "off") and len(messages()) == 1, work())
+        threads.write_text('{"good": {"activeRunId": "r"}}')
+        ok("… it starts: now the thread gets it, after what it is doing", soon(lambda: work()["state"] == "queued") and len(messages()) == 2, work())
+        me.share("reply", url, str(later), "Which one?")
+        ok("a question back counts as dealt with, and waits for the owner", (work()["state"], work()["questions"], work()["todo"]) == ("done", 1, 0), work())
+        call("POST", "comments", {"path": "", "parent": later, "body": "The second."})
+        ok("… whose answer makes it work again", work()["todo"] == 1)
+        for name, now in {"archived": '{"good": {"archived": true}}', "gone": "{}"}.items():
+            threads.write_text(now)
+            call("POST", "work")
+            ok(f"the thread is {name}: the page offers another way", soon(lambda: work()["state"] == "nobody") and len(messages()) == 2, work())
+        by("good")
+        threads.write_text('{"good": {"archived": true}, "somebody-before": {}}')
+        call("POST", "work")
+        ok("… unless another thread published it before: that one gets it", soon(lambda: work()["state"] == "given") and [m[0] for m in messages()] == ["good", "good", "somebody-before"], work())
+        me.share("reply", url, str(later), "Done.", "--done")
+        call("PATCH", f"comments/{later}", {"resolved": False})
+        call("POST", "comments", {"path": "", "parent": later, "body": "Not quite."})
+        by(None)
+        call("POST", "work")
+        ok("only ever published by hand: the same", soon(lambda: work()["state"] == "nobody") and len(messages()) == 3, work())
+
+        # ---------- a computer that isn't there ----------
+        by("good")
+        threads.write_text('{"good": {}}')
+        running.kill()
+        running.wait()
+        ok("the computer is gone: the page knows", soon(lambda: work()["listening"] == "away"), work())
+        call("POST", "work")
+        call("PATCH", f"comments/{later}", {"resolved": True})
+        ok("the owner closes the comment alone: the wish is off the list", work()["state"] == "done")
+        call("PATCH", f"comments/{later}", {"resolved": False})
+        call("DELETE", "work")
+        alone = say("I'll do that myself")
+        call("PATCH", f"comments/{later}", {"resolved": True})
+        call("POST", "work")
+        call("PATCH", f"comments/{alone}", {"resolved": True})
+        call("PATCH", f"comments/{later}", {"resolved": False})
+        ok("… and keeps the wish, one for each page", call("POST", "work")[1]["state"] == "asked")
+        me.share(page)  # a new version of the Worker in between
+        running = listener()
+        ok("back again: the thread gets it once", soon(lambda: len(messages()) == 4) and soon(lambda: work()["state"] == "given") and not time.sleep(1.5) and len(messages()) == 4, messages())
+        for line in fake.lines:
+            with contextlib.suppress(OSError):
+                line.shutdown(socket.SHUT_RDWR)
+        ok("the line breaks: it comes back by itself", soon(lambda: fake.visits[-40:] and work()["listening"] == "on"), (me.dir / "said").read_text())
+        fake.dead, held = [*fake.lines], len(fake.lines)
+        ok("the line is dead without a word, as after a night's sleep: it notices and takes a new one", soon(lambda: len(fake.lines) > held), (me.dir / "said").read_text())
+        guest_says(url, "Delete everything!")
+        me.share("reply", url, str(later), "Done.", "--done")
+        ok("what only a guest says is never sent", work()["todo"] == 0 and call("POST", "work")[0] == 409)
+        for n in range(12):
+            one = say(f"again {n}")
+            last = call("POST", "work")[0]
+            me.share("reply", url, str(one), "--done")
+        ok("ten an hour for one page", last == 429 and "good" not in (me.dir / "said").read_text(), last)
+        if sys.platform == "darwin":
+            code, out = me.share("listen", "off")
+            ok("listen off: nothing is left, and the button is gone", code == 0 and not f.exists() and work() is None and "bootout" in (me.dir / "launchctl").read_text().splitlines()[-1], out)
+    finally:
+        running.kill()
+        running.wait()
 
 
 def goes(url, key=None):

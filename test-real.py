@@ -6,7 +6,7 @@ that Worker. In between the pages move to a second address, tapey-test-front, an
 Worker is deleted too. Then once more, starting from a Worker made by Wrangler. It stops if one
 of the two exists already, uses folders of its own, and touches nothing else on the account.
 """
-import argparse, importlib.util, json, os, re, shutil, sys, tempfile, threading, time, urllib.error, urllib.request
+import argparse, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -186,6 +186,31 @@ def life(me, start, token_file, account, scripts, token):
     check("page offline", code == 0, out)
 
 
+def listen(me, url, key, check):
+    """The open line, through both Workers. This page has no thread, so nothing is handed over."""
+    origin, slug = url.rsplit("/", 2)[0], url.split("/")[3]
+
+    def ask(method, what, **body):
+        status, out = get(f"{origin}/_api/{what}" + (f"?slug={slug}&path=" if method == "GET" else ""), key, method=method, headers={"Origin": origin},
+                          data=None if method == "GET" else json.dumps({"slug": slug, **body}).encode())
+        return json.loads(out or "{}")
+    work = lambda: ask("GET", "page").get("work") or {}
+    program = subprocess.Popen([*me.cmd, "listen", "run"], env=me.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        check("the computer holds a line", wait_for(lambda: work().get("listening") == "on"))
+        time.sleep(15 if API.startswith("https") else 0)  # by now the store sleeps
+        for name in ("a wish reaches it, and the answer the page", "also after a new version"):
+            ask("POST", "comments", path="", body="work this in")
+            start = time.time()
+            before = ask("POST", "work").get("id")
+            check(name, before and wait_for(lambda: work().get("state") == "nobody" and work()["id"] == before), work())
+            print(f"     after {time.time() - start:.1f} s")
+            me.share(me.dir / "report.html")
+    finally:
+        program.kill()
+        program.wait()
+
+
 def move(me, old, key, check, who):
     """To a second address and back: links, comments and the sign-in come along."""
     def jump(url, cookies=()):
@@ -217,6 +242,7 @@ def move(me, old, key, check, who):
     check("all comments are there", code == 0 and all(t in out for t in ("please keep me", "from an open page", "from the new one")), out)
     code, out = me.share(me.dir / "report.html")
     check("the next version is at the new address", code == 0 and out.split()[0] == new, out)
+    listen(me, new, key, check)
     code, out = me.share("setup", *who, "--worker", WORKER)
     check("taken back", code == 0 and wait_for(lambda: jump(new)[0].split("/")[2:3] == old.split("/")[2:3]), out)
     code, out = me.share(me.dir / "report.html")

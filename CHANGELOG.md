@@ -2,6 +2,7 @@
 
 ## Next
 
+- **From the page to the agent with one button:** comment on a page, press "Send 3 comments to your agent", also on your phone, and the T3 Code thread that made the page works them in. The page shows how far it is. For this a small program runs on your Mac: `tapey listen on` starts it, `tapey listen off` removes it, and without it nothing changes.
 - **Publishing is faster,** and stays so with many pages: Tapey reads only the page that changed, no longer all of them, and asks Cloudflare two things at once.
 - **See which agent made which page:** Tapey now notes for each publish when it was and which agent, session and T3 Code thread it came from. `tapey ls --by` shows it, `tapey ls --json` has everything for your agent. It stays on your computer and begins with your next publish.
 - **Fewer pages about the same thing:** when an agent makes a new page although its thread or session already has some, the command names them and says how to continue one. The rule for agents says so too: one page per topic. If your agents have the rule already, replace it with what `tapey rule` prints.

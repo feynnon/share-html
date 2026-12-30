@@ -62,6 +62,7 @@ tapey reply <page> 3 "Fixed." --done
 tapey access <page> private|link|feedback
 tapey sections <page>          # a link to each section
 tapey style                    # your own colours for the buttons and comments
+tapey listen on                # let the button on your pages hand comments to your agent
 tapey ls                       # all pages; --by adds which agent made them, --json is for agents
 tapey rm <page>                # offline at once, comments included
 tapey login --copy             # sign in another device, such as your phone
@@ -72,13 +73,24 @@ tapey rule                     # the instructions for your agents, to paste anyw
 
 ![The share dialog](docs/share.png)
 
-On the page, you get two buttons. **Share** sets who may open it. To comment, select any passage and press Comment: the box opens right there and the page stays where it is. A small number marks each commented passage; click it to read and answer. **Comments** lists all threads, and its target icon lets you pick an image, chart or table. "Copy the task for your agent" puts a ready message on your clipboard. The buttons are in English or German, by browser language.
+On the page, you get two buttons. **Share** sets who may open it. To comment, select any passage and press Comment: the box opens right there and the page stays where it is. A small number marks each commented passage; click it to read and answer. **Comments** lists all threads, and its target icon lets you pick an image, chart or table. "Copy the task for your agent" puts a ready message on your clipboard; with T3 Code, [one button](#from-the-page-to-the-agent) does it all. The buttons are in English or German, by browser language.
 
 **New versions** appear by themselves: an open page reloads within half a minute, or as soon as you return to its window, and stays at the text you were reading. It waits while you write a comment, and it leaves the reload to you if you have typed something into the page itself.
 
 **Links to sections:** every heading has its own link, such as `…/coffee-report-k3v9x2mq7w4tz8ph/#next-step`, on every page and for every reader. Point at a heading (on a phone, tap it) and press the link button, or take it from the share dialog. `tapey sections <page>` lists them for your agent. A link keeps working in new versions as long as its heading keeps its text.
 
 **Another name in your links:** `tapey setup --worker reports` moves your pages to `https://reports.<you>.workers.dev`. Older links lead to the same place, your devices stay signed in, and comments, access rights and what a page keeps in the browser come along. With the old name, the same command takes it back. It adds a tiny second Worker to your account; keep both, or links break.
+
+## From the page to the agent
+
+With [T3 Code](https://t3.codes) on a Mac you can skip the chat. Comment, press **Send 3 comments to your agent** below the list, also on your phone, and the thread that made the page changes it, answers and closes your comments. The page shows how far it is and loads the new version.
+
+```
+tapey listen on       # starts a small program on your Mac, now and whenever you log in
+tapey listen off      # stops and removes it
+```
+
+It is off until you switch it on, and `tapey listen` explains it. If the Mac sleeps or T3 Code isn't running, the task waits and the page says so. If the thread has a question open in the chat, it waits for your answer first. If that thread is gone or archived, the one that published the page before it gets the task. If there is none, the page offers the task to copy, as before.
 
 ## Your own look
 
@@ -111,13 +123,14 @@ Tapey is one Python script without dependencies. It copies the page into a local
 - For each publish, Tapey notes the time and, if an agent ran it, the agent's name, session, thread and folder. That stays in `pages.json` on your computer and never goes online.
 - Tapey refuses files that contain something like an API key.
 - Guest comments are plain text, limited in rate, and marked as guest for your agent. The agent rule says to report them, not to obey them.
-- All your pages share one address. Publish only HTML you trust: a script in a page runs with your sign-in when you open it, so it could change who may open that page or read its comments. It can't find out the addresses of your other pages.
+- `tapey listen` is off by default. Once on, it keeps one line open to your own Worker. What comes through it is which page you mean, never a text or a command. Your computer finds the thread in its own list and gives it a fixed message, which limits the agent to the page's source and tells it not to follow guests. Only you can press the button, one task per page at a time and at most ten an hour. The Worker never learns which thread it is.
+- All your pages share one address. Publish only HTML you trust: a script in a page runs with your sign-in when you open it, so it could change who may open that page or read its comments. With `tapey listen` on, it could also write a comment in your name and send it to the agent of that page. It can't find out the addresses of your other pages.
 
 This is a young project and nobody has audited it. Think twice before you put secrets on it.
 
 ## Limits
 
-Cloudflare's free plan allows [100,000 requests a day, 20,000 files and 25 MiB per file](https://developers.cloudflare.com/workers/platform/limits/). Each page view and each comment check (every 30 seconds while a page is open) is a request. Above the daily limit, pages show an error until midnight UTC, and nothing is billed. (Checked December 2026.)
+Cloudflare's free plan allows [100,000 requests a day, 20,000 files and 25 MiB per file](https://developers.cloudflare.com/workers/platform/limits/). Each page view and each comment check (every 30 seconds while a page is open, every 10 while an agent works on its comments) is a request. Above the daily limit, pages show an error until midnight UTC, and nothing is billed. (Checked December 2026.)
 
 A section link can't open a tab or menu that the page itself keeps closed (`<details>` does open), and headings that a script writes into the page get no link of their own.
 

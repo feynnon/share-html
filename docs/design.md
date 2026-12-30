@@ -97,6 +97,7 @@ round corners: its ends are torn. The values are for `--r:1`.
 | numbers | a piece of tape at the end of the passage, 17 high, turned 6° left, with the count of comments; the area to hit is 9 larger on each side |
 | number at a closed part | the same tape, right of the title, with an arrow down: so many comments are in there, a click opens it. Only the outermost closed `<details>` has one, and the hidden passages have none |
 | quote in the list | yellow like the passage; grey once the passage is gone from the page |
+| sending to the agent | the one filled button of the list, at its foot; below it where it goes. Afterwards the same place says how it stands: a heading, one sentence, and a segment for each comment, filled when it is dealt with. Nothing turns or blinks while somebody works |
 | share dialog | three choices, each with who sees what; then the link |
 | new version | loads by itself at the same place, waits while somebody writes, says so for 2.5 seconds |
 | messages | at the place of the mistake, in `--bad`, with what to do |
