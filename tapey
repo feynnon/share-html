@@ -678,7 +678,7 @@ def fetch(url, cookie=False):
 def wait(n, seconds=2):
     if n == 5:
         print("Waiting for Cloudflare to spread this to all its servers. This can take two minutes …", file=sys.stderr, flush=True)
-    time.sleep(seconds)
+    time.sleep(min(seconds, (n + 1) / 2))  # mostly it is there within a second
 
 
 def not_there():
