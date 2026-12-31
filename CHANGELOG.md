@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 1.4.0 (2026-12-31)
 
 - **From the page to the agent with one button:** comment on a page, press "Send 3 comments to your agent", also on your phone, and the T3 Code thread that made the page works them in. The page shows how far it is. For this a small program runs on your Mac: `tapey listen on` starts it, `tapey listen off` removes it, and without it nothing changes.
 - **Publishing is faster,** and stays so with many pages: Tapey reads only the page that changed, no longer all of them, and asks Cloudflare two things at once.

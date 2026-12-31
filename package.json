@@ -1,6 +1,6 @@
 {
   "name": "@feynnon/tapey",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Put a local HTML page online with one command: private by default, with a share dialog and comments your coding agent can read. Free on your own Cloudflare account.",
   "license": "MIT",
   "repository": {
