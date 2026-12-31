@@ -2,6 +2,7 @@
 """Tapey: put a local HTML page online, private by default. See README.md."""
 import argparse, base64, colorsys, contextlib, getpass, hashlib, html, http.client, json, os, pwd, re, secrets, shlex, shutil
 import socket, subprocess, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request, webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -290,7 +291,12 @@ def with_anchors(page, live):
 
 def stage():
     """Fills LIVE from site/. The files in site/ stay exact copies of the originals."""
-    fresh = BUILD / "site.new"
+    fresh, notes, me = BUILD / "site.new", BUILD / "anchors.json", Path(__file__).read_bytes()
+    try:  # which file in site/ each one in LIVE was made from: only what changed is read again
+        before = json.loads(notes.read_text())
+    except (OSError, ValueError):
+        before = {}
+    now = {}
     shutil.rmtree(fresh, ignore_errors=True)
     fresh.mkdir(parents=True)
     for f in SITE.rglob("*"):
@@ -299,14 +305,20 @@ def stage():
             continue
         (fresh / rel).parent.mkdir(parents=True, exist_ok=True)
         if f.suffix.lower() in (".html", ".htm"):
-            (fresh / rel).write_bytes(with_anchors(f, LIVE / rel))
+            now[str(rel)] = hashlib.sha256(me + f.read_bytes()).hexdigest()
+            if before.get(str(rel)) == now[str(rel)] and (LIVE / rel).is_file():
+                shutil.copyfile(LIVE / rel, fresh / rel)
+            else:
+                (fresh / rel).write_bytes(with_anchors(f, LIVE / rel))
         else:
             shutil.copyfile(f, fresh / rel)
     old = BUILD / "site.old"
     shutil.rmtree(old, ignore_errors=True)
+    notes.unlink(missing_ok=True)  # if this stops halfway, there are no notes rather than wrong ones
     if LIVE.exists():
         LIVE.rename(old)
     fresh.rename(LIVE)
+    write_atomic(notes, json.dumps(now))
     shutil.rmtree(old, ignore_errors=True)
 
 
@@ -581,7 +593,9 @@ def deploy(pages):
     address, wanted = f"{base}/scripts/{worker}/subdomain", {"enabled": True, "previews_enabled": False}
     modules, settings = build(pages)
     try:
-        found = cloudflare(f"{base}/scripts")
+        with ThreadPoolExecutor(2) as both:  # two questions at once; the second only counts if the Worker is there
+            now = both.submit(cloudflare, address)
+            found = cloudflare(f"{base}/scripts")
         if not isinstance(found, list):
             raise CloudflareError(200, "no list of your Workers")
         there = next((w for w in found if w["id"] == worker), None)
@@ -594,7 +608,7 @@ def deploy(pages):
                 f"(its store: {there.get('migration_tag')}). Nothing was changed")
         else:
             settings["tags"] = there.get("tags") or []
-            now = cloudflare(address)
+            now = now.result()
             if any(now.get(k) != v for k, v in wanted.items()):
                 cloudflare(address, "POST", wanted)
         settings["assets"]["jwt"] = upload_files(base, worker)

@@ -466,6 +466,7 @@ def scenario(tmp, fake):
 
     more(tmp, fake, me, page, url, key)
     made_by(tmp, fake, me, page, url)
+    only_what_changed(tmp)
 
     visits = len(fake.visits)
     r = subprocess.run([*me.cmd[:2], RUN.replace("x.main()", 'x.site("PATCH", "comments/999", {"resolved": True})'), *me.cmd[3:]],
@@ -620,6 +621,31 @@ def more(tmp, fake, me, page, url, key):
     ok("switching over keeps access and comments", code == 0 and "fourth" in get(url)[1] and "from the old days" in me.share("comments", url)[1], out)
     ok("previews are off again", fake.worker["address"] == address, fake.worker["address"])
     ok("tapey never deletes a Worker or its store", not any(m == "DELETE" for m, _ in fake.calls) and "deleted_classes" not in (HERE / "tapey").read_text())
+
+
+def only_what_changed(tmp):
+    """A publish reads the page that changed, not all of them, and the result is the same as from scratch."""
+    m, read = test_dev.load(), []
+    m.SITE, m.BUILD, m.LIVE = tmp / "many/site", tmp / "many/build", tmp / "many/build/site"
+    real = m.with_anchors
+    m.with_anchors = lambda f, live: (read.append(f.parent.name), real(f, live))[1]
+    for name in "abc":
+        (m.SITE / name).mkdir(parents=True)
+        (m.SITE / name / "index.html").write_text(f"<h2>One {name}</h2>")
+    online = lambda name: (m.LIVE / name / "index.html").read_text()
+
+    def stage():
+        read.clear()
+        m.stage()
+        return sorted(read)
+    ok("the first time reads all pages, the next none", (stage(), stage()) == ([*"abc"], []) and online("a") == '<h2 id="one-a">One a</h2>', read)
+    old = (m.SITE / "b/index.html").read_text()
+    (m.SITE / "b/index.html").write_text("<h2>New</h2>" + old)
+    ok("a change reads only that page", stage() == ["b"] and online("b") == '<h2 id="new">New</h2><h2 id="one-b">One b</h2>', online("b"))
+    (m.SITE / "b/index.html").write_text(old)  # as after a publish that failed
+    ok("taken back is taken back", stage() == ["b"] and online("b") == '<h2 id="one-b">One b</h2>' and stage() == [], online("b"))
+    (m.BUILD / "anchors.json").write_text("half a no")
+    ok("broken notes: all are read again", stage() == [*"abc"] and online("c") == '<h2 id="one-c">One c</h2>', read)
 
 
 def made_by(tmp, fake, me, page, url):

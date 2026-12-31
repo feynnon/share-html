@@ -2,6 +2,7 @@
 
 ## Next
 
+- **Publishing is faster,** and stays so with many pages: Tapey reads only the page that changed, no longer all of them, and asks Cloudflare two things at once.
 - **See which agent made which page:** Tapey now notes for each publish when it was and which agent, session and T3 Code thread it came from. `tapey ls --by` shows it, `tapey ls --json` has everything for your agent. It stays on your computer and begins with your next publish.
 - **Fewer pages about the same thing:** when an agent makes a new page although its thread or session already has some, the command names them and says how to continue one. The rule for agents says so too: one page per topic. If your agents have the rule already, replace it with what `tapey rule` prints.
 
